@@ -40,8 +40,9 @@ class AddonPartitionTests(unittest.TestCase):
             return "\n".join(f"2026-01-01 00:00:00,000 1 INFO ci {message}" for message in messages)
 
         self.assertEqual(len(read_inventory(render(lines)).hoot), 1)
-        with self.assertRaises(ValueError):
-            read_inventory(render([*lines[:2], f"{native}: skipped WebSuite.test_js : no browser", *lines[-2:]]))
+        for reason in ("no browser", ""):
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                read_inventory(render([*lines[:2], f"{native}: skipped WebSuite.test_js : {reason}", *lines[-2:]]))
         with self.assertRaises(ValueError):
             read_inventory(render([line for line in lines if "suite succeeded" not in line]))
 
@@ -58,9 +59,8 @@ class AddonPartitionTests(unittest.TestCase):
         ]
         log = "\n".join(f"2026-01-01 00:00:{i:02d},000 1 INFO ci {line}" for i, line in enumerate(messages))
         inventory = read_inventory(log)
-        first, second = split_classes(inventory.post_install, 2)
-        self.assertEqual(first, inventory.post_install[:2])
-        self.assertEqual(second, inventory.post_install[2:])
+        groups = split_classes(inventory.post_install, 2)
+        self.assertCountEqual(groups, [inventory.post_install[:2], inventory.post_install[2:]])
         self.assertEqual(len(inventory.at_install), 1)
         with self.assertRaises(ValueError):
             split_classes(inventory.post_install, 4)

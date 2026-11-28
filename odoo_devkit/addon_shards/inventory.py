@@ -10,7 +10,7 @@ _NATIVE = re.compile(r" INFO (\S+) odoo\.addons\.([\w.]+): Starting ([\w.]+) \.\
 _BROWSER = re.compile(r" INFO (\S+) (odoo\.addons\.[\w.]+)\.browser: (.*)$")
 _RESULT = re.compile(r" odoo\.tests\.result: (\d+) failed, (\d+) error\(s\) of (\d+) tests when loading database '([^']+)'$")
 _POST_END = re.compile(r" odoo\.service\.server: (\d+) post-tests in ")
-_SKIP = re.compile(r" odoo\.(?:addons\.[\w.]+|tests\.result): skipped .+ : ")
+_SKIP = re.compile(r" odoo\.(?:addons\.[\w.]+|tests\.result): skipped .+ :(?: |$)")
 
 
 @dataclass
