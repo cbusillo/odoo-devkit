@@ -22,14 +22,18 @@ def select_worker_suite(module: ModuleType) -> None:
             return original(module_names if part == "seed" else [], position)
         directory = Path(os.environ["ADDON_TEST_WORK"])
         selection = directory / "selection.json"
-        discovered = None if part == "seed" else json.loads(selection.read_text())
-        suite = original(module_names if discovered is None else discovered["modules"], position)
+        expected: list[str] = []
+        if part != "seed":
+            discovered = json.loads(selection.read_text())
+            module_names = discovered["modules"]
+            expected = discovered["tests"]
+        suite = original(module_names, position)
         tests = cast(list[TestCase], list(suite))
         ids = [test.id().removeprefix("odoo.addons.") for test in tests]
-        if discovered is None:
+        if part == "seed":
             selection.write_text(json.dumps({"modules": list(module_names), "tests": ids}))
             return type(suite)([])
-        if Counter(ids) != Counter(discovered["tests"]):
+        if Counter(ids) != Counter(expected):
             raise ValueError("Worker post-install discovery differs from the seed")
         groups = json.loads((directory / "groups.json").read_text())
         selected = set(groups[int(part)])

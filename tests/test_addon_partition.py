@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 from unittest.mock import Mock, patch
 
 from odoo_devkit.addon_shards.inventory import Inventory, read_inventory, split_classes
@@ -101,12 +102,14 @@ class AddonPartitionTests(unittest.TestCase):
             def launch(argv: list[str], *, env: dict[str, str], **_: object) -> Mock:
                 part = env["ADDON_TEST_PART"]
                 with patch.dict(os.environ, env):
-                    suite = list(suite_loader.make_suite(["example"] if part == "seed" else [], "post_install"))
+                    suite = cast(
+                        list[unittest.TestCase], list(suite_loader.make_suite(["example"] if part == "seed" else [], "post_install"))
+                    )
                 if part == "seed":
                     self.assertEqual(suite, [])
                 else:
                     self.assertTrue(suite)
-                    executed.extend(test.id().removeprefix("odoo.addons.") for test in suite)
+                    executed.extend(case.id().removeprefix("odoo.addons.") for case in suite)
                     self.assertNotIn("--init", argv)
                     db = argv[argv.index("--database") + 1]
                     self.assertNotEqual(db, run.seed)
