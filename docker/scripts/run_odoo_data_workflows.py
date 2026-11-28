@@ -107,7 +107,6 @@ INTEGRATION_CREDENTIAL_PARAMETER_KEYS: dict[str, tuple[str, ...]] = {
 PAYMENT_INTEGRATION = "payment"
 INCOMING_MAIL_INTEGRATION = "incoming_mail"
 IAP_INTEGRATION = "iap"
-# Integrations a restore request may keep (a lane's pre_live or read_only_source allowance).
 KEEPABLE_INTEGRATIONS = (frozenset(INTEGRATION_CREDENTIAL_PARAMETER_KEYS) - {"web_push", "turnstile", "tk_listings"}) | {
     PAYMENT_INTEGRATION,
     INCOMING_MAIL_INTEGRATION,
