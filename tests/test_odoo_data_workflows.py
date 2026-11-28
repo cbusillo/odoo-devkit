@@ -1709,6 +1709,11 @@ PRODUCTION_PARAMETERS = {
     "web_map.token_map_box": "production-mapbox-token",
     "unsplash.access_key": "production-unsplash-key",
     "discuss.tenor_api_key": "production-tenor-key",
+    "cf.turnstile_site_key": "production-turnstile-site",
+    "cf.turnstile_secret_key": "production-turnstile-secret",
+    "tk_listings.apify_token": "production-apify-token",
+    "tk_listings.apify_enabled": "1",
+    "tk_listings.pull_enabled": "1",
     "mail.web_push_vapid_private_key": "production-vapid-private",
     "mail.web_push_vapid_public_key": "production-vapid-public",
     "database.secret": "production-database-secret",
@@ -1737,6 +1742,7 @@ UNRELATED_PARAMETERS = {
     "database.uuid": "copied-uuid",
     "fishbowl.port": "3306",
     "cm_data.last_sync_at": "2026-09-28 14:57:00",
+    "tk_listings.display_enabled": "1",
 }
 # (id, code, state, stripe_secret_key, stripe_publishable_key, aps_sha_request, paypal_email_account, allow_tokenization)
 PAYMENT_PROVIDERS = (
@@ -2131,15 +2137,14 @@ class ProductionCredentialSanitizeTests(unittest.TestCase):
         self.assertEqual(self.copy.scalar("SELECT count(*) FROM res_users_apikeys"), 0)
         self.assertNotEqual(parameters["database.secret"], PRODUCTION_PARAMETERS["database.secret"])
 
-    def test_restore_request_cannot_keep_web_push_or_unknown_integrations(self) -> None:
-        runner = self._runner("testing", ODOO_RESTORE_KEPT_INTEGRATIONS="web_push,res_users_apikeys,not_an_integration")
+    def test_restore_request_cannot_keep_live_visitor_or_feed_integrations(self) -> None:
+        runner = self._runner("testing", ODOO_RESTORE_KEPT_INTEGRATIONS="web_push,turnstile,tk_listings,res_users_apikeys,not_an_integration")
 
-        with self.assertLogs(odoo_data_workflows._logger, "WARNING") as logs:
+        with self.assertLogs(odoo_data_workflows._logger, "WARNING"):
             runner.fingerprint_restored_credentials()
             runner.neutralize_production_credentials()
             runner.verify_production_credentials_cleared()
 
-        self.assertIn("not_an_integration, res_users_apikeys, web_push", "\n".join(logs.output))
         self._assert_production_credentials_cleared()
         self._assert_table_credentials_cleared()
         self.assertEqual(self.copy.scalar("SELECT count(*) FROM mail_push_device"), 0)

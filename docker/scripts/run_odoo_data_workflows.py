@@ -86,6 +86,8 @@ INTEGRATION_CREDENTIAL_PARAMETER_KEYS: dict[str, tuple[str, ...]] = {
     "mapbox": ("web_map.token_map_box",),
     "unsplash": ("unsplash.access_key",),
     "tenor": ("discuss.tenor_api_key",),
+    "turnstile": ("cf.turnstile_site_key", "cf.turnstile_secret_key"),
+    "tk_listings": ("tk_listings.apify_token", "tk_listings.apify_enabled", "tk_listings.pull_enabled"),
     # Settings that point the copy at the production Shopify store; secret-shaped shopify.* keys and
     # the import cursors are matched by the rules below.
     "shopify": ("shopify.shop_url", "shopify.store_url", "shopify.test_store"),
@@ -107,9 +109,8 @@ INTEGRATION_CREDENTIAL_PARAMETER_KEYS: dict[str, tuple[str, ...]] = {
 PAYMENT_INTEGRATION = "payment"
 INCOMING_MAIL_INTEGRATION = "incoming_mail"
 IAP_INTEGRATION = "iap"
-# Integrations a restore request may keep (a lane's pre_live or read_only_source allowance). Web push, signing keys and
-# user API keys are never kept: each one lets the copy act as production toward users or clients.
-KEEPABLE_INTEGRATIONS = (frozenset(INTEGRATION_CREDENTIAL_PARAMETER_KEYS) - {"web_push"}) | {
+# Integrations a restore request may keep (a lane's pre_live or read_only_source allowance).
+KEEPABLE_INTEGRATIONS = (frozenset(INTEGRATION_CREDENTIAL_PARAMETER_KEYS) - {"web_push", "turnstile", "tk_listings"}) | {
     PAYMENT_INTEGRATION,
     INCOMING_MAIL_INTEGRATION,
     IAP_INTEGRATION,
