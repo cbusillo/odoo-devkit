@@ -205,27 +205,33 @@ Use the workflow's image selection. A sparse support checkout keeps unrelated
 addon dependencies out of this lane. The normal addon-CI path continues to run
 without copying the devkit scripts or synthetic Enterprise fixtures.
 
-## Matched parallel validation
+## Parallel addon validation
 
-The default runs the existing serial suite. For a timing trial, pass
-`--parallel-reference /path/to/serial-evidence` to the CLI or set the
-composite action's `parallel-reference` input. Supply the complete unmodified
-`odoo.log` and `result.json` from a successful serial run with matching test
-and install selections, Odoo version, base image and external sources. Use
-matched source and image inputs when comparing wall time. The reference selects
-two workers by default. To run four in the same job, also pass
-`--parallel-workers 4` or set the action input `parallel-workers: 4`. The
-reference must contain at least one post-install class per worker.
+The default runs the serial suite. To opt in from an ordinary Build, set
+`parallel-workers: '4'` on the composite action or pass `--parallel-workers 4`
+to the CLI. Two workers are also supported. The runner requires at least one
+post-install class per worker.
 
 Installation and native at-install tests run once. Workers run whole
 post-install classes on separate database and filestore clones, with separate
 Odoo HTTP ports and browser profiles. Docker's init process reaps orphaned
-browser descendants in the parallel container. The recorded class times determine the
-split. Each worker uses native Odoo selection and the original cross-module
-browser filters. A missing or extra test, native skip, HOOT or tour mismatch,
-failed worker, timeout or failed teardown fails the run. The original timeout
-covers the seed and all workers together. The upload includes per-worker logs
-and exits in `shards/`. Use a fresh output directory for each arm.
+browser descendants in the parallel container. The seed records what Odoo's
+native loader selects. Workers confirm that selection, split by whole class
+and balanced by method count, and use the original cross-module browser
+filters. The runner checks each worker's native test identities, browser
+summaries and installed modules. A missing or extra native test, native skip,
+incomplete HOOT suite, failed worker, timeout or failed teardown fails the run.
+The original timeout covers the seed and all workers together. The upload
+includes per-worker logs and exits in `shards/`. Use a fresh output directory
+for the run.
+
+For a matched timing comparison, optionally pass
+`--parallel-reference /path/to/serial-evidence` or set `parallel-reference` on
+the action. Supply the original `odoo.log` and `result.json` from a passing
+serial run with the same source, test and install selections, Odoo version,
+base image and external sources. The runner then balances by measured class
+times and checks exact native, HOOT, tour and installed-module parity. A
+reference supplied by itself selects two workers.
 
 The devtools image's `odoo-bin` wrapper applies its normal defaults and invokes
 the executable `ODOO_SOURCE_BIN` through the image's Python interpreter.

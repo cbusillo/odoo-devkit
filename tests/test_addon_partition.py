@@ -59,16 +59,13 @@ class AddonPartitionTests(unittest.TestCase):
         ]
         log = "\n".join(f"2026-01-01 00:00:{i:02d},000 1 INFO ci {line}" for i, line in enumerate(messages))
         inventory = read_inventory(log)
-        first, second = split_classes(inventory)
+        first, second = split_classes(inventory, 2)
         self.assertEqual(first, inventory.post_install[:2])
         self.assertEqual(second, inventory.post_install[2:])
         self.assertEqual(len(inventory.at_install), 1)
 
     def test_four_workers_launch_with_isolated_databases_files_and_ports(self) -> None:
         methods = [f"example.tests.Case{i}.test_native" for i in range(7)]
-        expected = Inventory(
-            post_install=methods, class_seconds=Counter({name.rsplit(".", 1)[0]: i for i, name in enumerate(methods)})
-        )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             data = root / "data"
@@ -88,14 +85,27 @@ class AddonPartitionTests(unittest.TestCase):
                 "--init",
                 "example",
             ]
-            run = ParallelRun(args, expected, [], split_classes(expected, 4), root)
+            run = ParallelRun(args, 4, root)
+            suite_loader = ModuleType("odoo.tests.loader")
+            tests = [Mock(spec=unittest.TestCase) for _ in methods]
+            for test, name in zip(tests, methods, strict=True):
+                test.id.return_value = f"odoo.addons.{name}"
+            suite_loader.make_suite = lambda names, position: unittest.TestSuite(tests if names == ["example"] else [])
+            select_worker_suite(suite_loader)
+            executed: list[str] = []
             ports = set()
             databases = set()
             temp_dirs = set()
 
             def launch(argv: list[str], *, env: dict[str, str], **_: object) -> Mock:
                 part = env["ADDON_TEST_PART"]
-                if part != "seed":
+                with patch.dict(os.environ, env):
+                    suite = list(suite_loader.make_suite(["example"] if part == "seed" else [], "post_install"))
+                if part == "seed":
+                    self.assertEqual(suite, [])
+                else:
+                    self.assertTrue(suite)
+                    executed.extend(test.id().removeprefix("odoo.addons.") for test in suite)
                     self.assertNotIn("--init", argv)
                     db = argv[argv.index("--database") + 1]
                     self.assertNotEqual(db, run.seed)
@@ -111,7 +121,7 @@ class AddonPartitionTests(unittest.TestCase):
 
             with (
                 patch.object(subprocess, "Popen", side_effect=launch),
-                patch.object(run, "validate"),
+                patch.object(run, "validate", return_value=Inventory()),
                 patch.object(run, "postgres") as postgres,
                 patch.object(run, "query", return_value=["postgres", "ci"]),
                 patch("odoo_devkit.addon_shards.runner.EVIDENCE", root),
@@ -120,7 +130,7 @@ class AddonPartitionTests(unittest.TestCase):
             self.assertEqual(len(databases), 4)
             self.assertEqual(len(ports), len(databases))
             self.assertEqual(len(temp_dirs), len(databases))
-            self.assertCountEqual([method for group in run.groups for method in group], methods)
+            self.assertCountEqual(executed, methods)
             self.assertEqual((data / "filestore/ci/attachment").read_bytes(), b"seed")
             for database in databases:
                 postgres.assert_any_call("createdb", "-T", "ci", database)

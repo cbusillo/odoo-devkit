@@ -29,7 +29,7 @@ inputs:
     description: Optional passing serial evidence directory for a matched parallel run
     default: ''
   parallel-workers:
-    description: Post-install worker count with parallel-reference (2 or 4, default 2)
+    description: Opt in to two or four post-install workers; serial if omitted without a reference
     default: ''
   style-only:
     description: Run style checks while skipping the Odoo addon runner

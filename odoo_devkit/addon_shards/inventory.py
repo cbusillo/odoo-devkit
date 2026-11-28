@@ -7,6 +7,7 @@ from datetime import datetime
 from itertools import pairwise
 
 PARALLEL_WORKERS = (2, 4)
+DEFAULT_PARALLEL_WORKERS = 2
 
 _NATIVE = re.compile(r" INFO (\S+) odoo\.addons\.([\w.]+): Starting ([\w.]+) \.\.\.$")
 _BROWSER = re.compile(r" INFO (\S+) (odoo\.addons\.[\w.]+)\.browser: (.*)$")
@@ -98,17 +99,16 @@ def read_inventory(log: str) -> Inventory:
     return inventory
 
 
-def split_classes(inventory: Inventory, workers: int | None = None) -> list[list[str]]:
-    if workers is None:
-        workers = 2
+def split_classes(inventory: Inventory, workers: int) -> list[list[str]]:
     if workers not in PARALLEL_WORKERS:
         raise ValueError(f"Unsupported parallel worker count: {workers}")
     loads = [0.0] * workers
     owners = {}
-    for group, seconds in sorted(inventory.class_seconds.items(), key=lambda item: (-item[1], item[0])):
+    weights = inventory.class_seconds or Counter(name.rsplit(".", 1)[0] for name in inventory.post_install)
+    for group, weight in sorted(weights.items(), key=lambda item: (-item[1], item[0])):
         slot = loads.index(min(loads))
         owners[group] = slot
-        loads[slot] += max(seconds, 0.001)
+        loads[slot] += max(weight, 0.001)
     shards: list[list[str]] = [[] for _ in loads]
     for name in inventory.post_install:
         shards[owners[name.rsplit(".", 1)[0]]].append(name)
