@@ -191,8 +191,9 @@ Current runtime ownership is intentionally narrow and explicit:
   integration credentials and signing keys. This includes Shopify, secret-shaped `ebay.*` parameters, PrintNode, Fishbowl,
   RepairShopr and cm_data connections, payment providers, incoming mail
   servers and Gmail/Outlook OAuth app client secrets, IAP account tokens,
-  map and media tokens, web push keys and
-  devices, user API keys, and `database.secret`. The restore preserves the copy's
+  map and media tokens, Turnstile keys, the TK listing feed token and feed
+  switches, web push keys and devices, user API keys, and `database.secret`.
+  The restore preserves the copy's
   channel identity graphs and export history. Only an explicitly selected
   managed Shopify apply with `test_store=true` on `testing` resets Shopify IDs
   and export state for the existing development-store reset flow. The restore keeps
