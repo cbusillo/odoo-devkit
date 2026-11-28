@@ -79,8 +79,6 @@ class ReadonlyQARetirement:
 
 # Production credentials a restored copy must not keep on a non-production instance.
 # This mapping is the single list for every tenant; extend it here, not per tenant.
-# ir_config_parameter keys per integration. The names are the ones Launchplane's integration
-# read-back and lane allowances use, so ODOO_RESTORE_KEPT_INTEGRATIONS can name them directly.
 INTEGRATION_CREDENTIAL_PARAMETER_KEYS: dict[str, tuple[str, ...]] = {
     "printnode": ("printnode.api_key",),
     "mapbox": ("web_map.token_map_box",),

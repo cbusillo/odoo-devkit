@@ -2138,7 +2138,7 @@ class ProductionCredentialSanitizeTests(unittest.TestCase):
         self.assertNotEqual(parameters["database.secret"], PRODUCTION_PARAMETERS["database.secret"])
 
     def test_restore_request_cannot_keep_live_visitor_or_feed_integrations(self) -> None:
-        runner = self._runner("testing", ODOO_RESTORE_KEPT_INTEGRATIONS="web_push,turnstile,tk_listings,res_users_apikeys,not_an_integration")
+        runner = self._runner(ODOO_RESTORE_KEPT_INTEGRATIONS="web_push,turnstile,tk_listings,res_users_apikeys,not_an_integration")
 
         with self.assertLogs(odoo_data_workflows._logger, "WARNING"):
             runner.fingerprint_restored_credentials()
