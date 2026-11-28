@@ -225,14 +225,6 @@ The original timeout covers the seed and all workers together. The upload
 includes per-worker logs and exits in `shards/`. Use a fresh output directory
 for the run.
 
-For a matched timing comparison, optionally pass
-`--parallel-reference /path/to/serial-evidence` or set `parallel-reference` on
-the action. Supply the original `odoo.log` and `result.json` from a passing
-serial run with the same source, test and install selections, Odoo version,
-base image and external sources. The runner then balances by measured class
-times and checks exact native, HOOT, tour and installed-module parity. A
-reference supplied by itself selects two workers.
-
 The devtools image's `odoo-bin` wrapper applies its normal defaults and invokes
 the executable `ODOO_SOURCE_BIN` through the image's Python interpreter.
 Only the seed accepts at-install tests. Opening an initialized worker database

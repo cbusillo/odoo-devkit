@@ -240,15 +240,16 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                     return subprocess.CompletedProcess(args, 0, "\n".join(sorted(installed)), "")
                 return subprocess.CompletedProcess(args, 0, "20.0" if capture else "", "")
 
-            def run_fixture() -> None:
+            def run_fixture(*, workers: int | None = None) -> None:
                 addon_ci.run_tests(
                     image="fixture",
                     version="20.0",
                     addons_root=owned,
                     support_root=support,
                     tenant=tenant,
-                    output=root / "results",
+                    output=root / ("results" if workers is None else "parallel"),
                     timeout=60,
+                    parallel_workers=workers,
                 )
 
             with (
@@ -266,6 +267,19 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 self.assertIn((support, "/opt/extra_addons"), copy.call_args.args[0])
                 evidence = json.loads((root / "results/result.json").read_text())
                 self.assertEqual(set(evidence["installed_addons"]), installed)
+
+                with (
+                    patch.object(addon_ci, "stage_parallel_tests", side_effect=RuntimeError("captured parallel staging")) as stage,
+                    self.assertRaisesRegex(RuntimeError, "captured parallel staging"),
+                ):
+                    run_fixture(workers=4)
+                invocation = next(
+                    call.args[0] for call in reversed(command_mock.call_args_list) if call.args[0][:2] == ["docker", "create"]
+                )
+                self.assertIn("addon_shards.runner", invocation)
+                self.assertIn("--init", invocation[: invocation.index("--entrypoint")])
+                self.assertEqual(stage.call_args.args[0], 4)
+
                 installed.remove("native_startup")
                 with self.assertRaisesRegex(ValueError, "Odoo did not install required addons: native_startup"):
                     run_fixture()

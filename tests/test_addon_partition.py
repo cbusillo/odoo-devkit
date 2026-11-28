@@ -4,7 +4,6 @@ import os
 import subprocess
 import tempfile
 import unittest
-from collections import Counter
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import Mock, patch
@@ -59,10 +58,12 @@ class AddonPartitionTests(unittest.TestCase):
         ]
         log = "\n".join(f"2026-01-01 00:00:{i:02d},000 1 INFO ci {line}" for i, line in enumerate(messages))
         inventory = read_inventory(log)
-        first, second = split_classes(inventory, 2)
+        first, second = split_classes(inventory.post_install, 2)
         self.assertEqual(first, inventory.post_install[:2])
         self.assertEqual(second, inventory.post_install[2:])
         self.assertEqual(len(inventory.at_install), 1)
+        with self.assertRaises(ValueError):
+            split_classes(inventory.post_install, 4)
 
     def test_four_workers_launch_with_isolated_databases_files_and_ports(self) -> None:
         methods = [f"example.tests.Case{i}.test_native" for i in range(7)]
@@ -135,5 +136,3 @@ class AddonPartitionTests(unittest.TestCase):
             for database in databases:
                 postgres.assert_any_call("createdb", "-T", "ci", database)
                 postgres.assert_any_call("dropdb", "--force", database)
-        with self.assertRaises(ValueError):
-            split_classes(Inventory(post_install=methods[:1], class_seconds=Counter({methods[0].rsplit(".", 1)[0]: 1})), 4)

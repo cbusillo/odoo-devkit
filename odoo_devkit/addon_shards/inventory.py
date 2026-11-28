@@ -3,11 +3,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
-from itertools import pairwise
 
 PARALLEL_WORKERS = (2, 4)
-DEFAULT_PARALLEL_WORKERS = 2
 
 _NATIVE = re.compile(r" INFO (\S+) odoo\.addons\.([\w.]+): Starting ([\w.]+) \.\.\.$")
 _BROWSER = re.compile(r" INFO (\S+) (odoo\.addons\.[\w.]+)\.browser: (.*)$")
@@ -23,7 +20,6 @@ class Inventory:
     post_install: list[str] = field(default_factory=list)
     hoot: list[str] = field(default_factory=list)
     tours: list[str] = field(default_factory=list)
-    class_seconds: Counter[str] = field(default_factory=Counter)
 
 
 def same_inventory(actual: list[str], expected: list[str], label: str) -> None:
@@ -35,7 +31,6 @@ def same_inventory(actual: list[str], expected: list[str], label: str) -> None:
 def read_inventory(log: str) -> Inventory:
     inventory = Inventory()
     post = False
-    starts = []
     post_counts = []
     summaries = []
     databases = set()
@@ -54,13 +49,8 @@ def read_inventory(log: str) -> Inventory:
             databases.add(database)
             name = f"{module}.{method}"
             (inventory.post_install if post else inventory.at_install).append(name)
-            if post:
-                starts.append((name.rsplit(".", 1)[0], datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f")))
         if terminal := _POST_END.search(line):
             post_counts.append(int(terminal[1]))
-            end = datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f")
-            for (group, start), (_, stop) in pairwise([*starts, ("", end)]):
-                inventory.class_seconds[group] += max(0.0, (stop - start).total_seconds())
         if result := _RESULT.search(line):
             summaries.append(result.groups())
         if _SKIP.search(line):
@@ -99,18 +89,18 @@ def read_inventory(log: str) -> Inventory:
     return inventory
 
 
-def split_classes(inventory: Inventory, workers: int) -> list[list[str]]:
+def split_classes(tests: list[str], workers: int) -> list[list[str]]:
     if workers not in PARALLEL_WORKERS:
         raise ValueError(f"Unsupported parallel worker count: {workers}")
-    loads = [0.0] * workers
+    loads = [0] * workers
     owners = {}
-    weights = inventory.class_seconds or Counter(name.rsplit(".", 1)[0] for name in inventory.post_install)
+    weights = Counter(name.rsplit(".", 1)[0] for name in tests)
     for group, weight in sorted(weights.items(), key=lambda item: (-item[1], item[0])):
         slot = loads.index(min(loads))
         owners[group] = slot
-        loads[slot] += max(weight, 0.001)
+        loads[slot] += weight
     shards: list[list[str]] = [[] for _ in loads]
-    for name in inventory.post_install:
+    for name in tests:
         shards[owners[name.rsplit(".", 1)[0]]].append(name)
     if not all(shards):
         raise ValueError(f"Need at least {workers} nonempty post-install classes")

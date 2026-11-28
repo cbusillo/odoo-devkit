@@ -17,11 +17,10 @@ EVIDENCE = Path("/tmp/addon-results")
 
 
 class ParallelRun:
-    def __init__(self, arguments: list[str], workers: int, work: Path, reference: dict | None = None) -> None:
+    def __init__(self, arguments: list[str], workers: int, work: Path) -> None:
         self.arguments = arguments
         self.workers = workers
-        self.expected = Inventory(**reference["inventory"]) if reference is not None else None
-        self.installed = reference["installed_addons"] if reference is not None else None
+        self.installed: list[str] = []
         self.work = work
         self.seed = self.option("--database")
         self.seed_data = Path(self.option("--data-dir"))
@@ -75,22 +74,14 @@ class ParallelRun:
         db = self.database(part)
         if observed.database != db:
             raise ValueError(f"Worker {part} reported database {observed.database}, expected {db}")
-        at_install = observed.at_install if part == "seed" else []
-        post_install = [] if part == "seed" else self.groups[int(part)]
-        if part != "seed":
-            same_inventory(observed.at_install, [], "at-install")
-        same_inventory(observed.post_install, post_install, "post-install")
-        if self.expected is not None:
-            if part == "seed":
-                same_inventory(at_install, self.expected.at_install, "at-install reference")
-            wrappers = {f"odoo.addons.{test}" for test in at_install + post_install}
-            same_inventory(observed.hoot, [test for test in self.expected.hoot if test.split(" ", 1)[0] in wrappers], "HOOT")
-            same_inventory(observed.tours, [tour for tour in self.expected.tours if tour in wrappers], "tours")
         installed = self.query(db, "SELECT name FROM ir_module_module WHERE state='installed' ORDER BY name")
-        if self.installed is not None:
-            same_inventory(installed, self.installed, "installed modules")
         if part == "seed":
+            same_inventory(observed.post_install, [], "seed post-install")
             self.installed = installed
+        else:
+            same_inventory(observed.at_install, [], "worker at-install")
+            same_inventory(observed.post_install, self.groups[int(part)], "worker post-install")
+            same_inventory(installed, self.installed, "installed modules")
         return observed
 
     def run_parts(self, parts: list[str]) -> dict[str, Inventory]:
@@ -124,9 +115,7 @@ class ParallelRun:
     def run(self) -> int:
         seed = self.run_parts(["seed"])["seed"]
         discovered = json.loads((self.work / "selection.json").read_text())["tests"]
-        if self.expected is not None:
-            same_inventory(discovered, self.expected.post_install, "post-install reference")
-        self.groups = split_classes(self.expected or Inventory(post_install=discovered), self.workers)
+        self.groups = split_classes(discovered, self.workers)
         (self.work / "groups.json").write_text(json.dumps(self.groups))
         with ExitStack() as cleanup:
             parts = [str(index) for index in range(len(self.groups))]
@@ -149,7 +138,7 @@ def main() -> None:
     EVIDENCE.mkdir()
     settings = json.loads((Path(__file__).resolve().parent.parent / "settings.json").read_text())
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="s") as temporary:
-        total = ParallelRun(sys.argv[1:], settings["workers"], Path(temporary), settings["reference"]).run()
+        total = ParallelRun(sys.argv[1:], settings["workers"], Path(temporary)).run()
     (EVIDENCE / "counts.json").write_text(json.dumps({"tests": total}))
     print(f"Completed post-install workers: {total} native tests across both phases")
 
