@@ -216,14 +216,26 @@ Installation and native at-install tests run once. Workers run whole
 post-install classes on separate database and filestore clones, with separate
 Odoo HTTP ports and browser profiles. Docker's init process reaps orphaned
 browser descendants in the parallel container. The seed records what Odoo's
-native loader selects. Workers confirm that selection, split by whole class
-and balanced by method count, and use the original cross-module browser
+native loader selects. Workers confirm that selection, split by whole class,
+and use the original cross-module browser
 filters. The runner checks each worker's native test identities, browser
 summaries and installed modules. A missing or extra native test, native skip,
 incomplete HOOT suite, failed worker, timeout or failed teardown fails the run.
 The original timeout covers the seed and all workers together. The upload
 includes per-worker logs and exits in `shards/`. Use a fresh output directory
 for the run.
+
+For timing-based assignment, the validation job gives its existing job token
+`actions: read` and uploads the runner output as
+`addon-test-evidence-${{ github.run_attempt }}`. The composite action looks
+at recent evidence from earlier runs in the same repository and uses passing
+logs for the same Odoo series and owned addon selection. It estimates the cost
+of each class from the time between test starts, ending at the post-install
+summary. This excludes startup before the first test and can attribute some
+class setup time to the previous class. New classes use the average observed
+method cost. With no usable
+timings, including missing artifacts or permission, the runner balances by
+method count. Each run still discovers and checks its full selection.
 
 The devtools image's `odoo-bin` wrapper applies its normal defaults and invokes
 the executable `ODOO_SOURCE_BIN` through the image's Python interpreter.

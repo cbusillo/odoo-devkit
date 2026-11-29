@@ -112,10 +112,10 @@ class ParallelRun:
             (EVIDENCE / f"{parts[0]}-exits.json").write_text(json.dumps(codes))
         return results
 
-    def run(self) -> int:
+    def run(self, method_seconds: dict[str, float] | None = None) -> int:
         seed = self.run_parts(["seed"])["seed"]
         discovered = json.loads((self.work / "selection.json").read_text())["tests"]
-        self.groups = split_classes(discovered, self.workers)
+        self.groups = split_classes(discovered, self.workers, method_seconds)
         (self.work / "groups.json").write_text(json.dumps(self.groups))
         with ExitStack() as cleanup:
             parts = [str(index) for index in range(len(self.groups))]
@@ -138,7 +138,7 @@ def main() -> None:
     EVIDENCE.mkdir()
     settings = json.loads((Path(__file__).resolve().parent.parent / "settings.json").read_text())
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="s") as temporary:
-        total = ParallelRun(sys.argv[1:], settings["workers"], Path(temporary)).run()
+        total = ParallelRun(sys.argv[1:], settings["workers"], Path(temporary)).run(settings.get("method_seconds"))
     (EVIDENCE / "counts.json").write_text(json.dumps({"tests": total}))
     print(f"Completed post-install workers: {total} native tests across both phases")
 

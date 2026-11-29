@@ -91,6 +91,7 @@ runs:
         ADDON_CI_IMAGE: ${{ inputs.image }}
         ADDON_CI_OUTPUT: ${{ inputs.output }}
         ADDON_CI_SOURCE_TOKEN: ${{ inputs.source-token }}
+        ADDON_CI_HISTORY_TOKEN: ${{ inputs.parallel-workers != '' && github.token || '' }}
         ADDON_CI_PARALLEL_WORKERS: ${{ inputs.parallel-workers }}
         ADDON_CI_METADATA: ${{ inputs.command-metadata }}
       run: |
