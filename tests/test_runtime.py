@@ -1448,13 +1448,17 @@ homepage = true
             runtime_values_path = runtime_root / ".platform/env/opw.local.env"
             overlay = runtime_root / ".platform/env/opw.local.dependencies.json"
             staged_locks = []
+            local_platform = "linux/arm64"
 
             def execute(*, command: list[str], environment_overrides: dict[str, str], **_kwargs: object) -> None:
                 stage = Path(command[-3]).parent
                 self.assertTrue((stage / "addons/opw_custom/static/src/shared/file.js").is_file())
                 self.assertFalse((stage / "addons/opw_custom/static/src/shared/ignored.private").exists())
                 self.assertEqual(environment_overrides["GITHUB_TOKEN"], "synthetic-build-token")
-                build = json.loads((stage / "compose.json").read_text())["services"]["web"]["build"]
+                service = json.loads((stage / "compose.json").read_text())["services"]["web"]
+                self.assertEqual(service["platform"], local_platform)
+                self.assertEqual(read_catalogs.call_args.kwargs["platforms"], (service["platform"],))
+                build = service["build"]
                 self.assertEqual(
                     build["args"]["ODOO_ADDON_REPOSITORIES"].split(","),
                     [f"{repository}@{commit}" for repository, commit in resolved_sources.items()],
@@ -1481,7 +1485,12 @@ homepage = true
                 ) as resolve_source,
                 mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"),
                 mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value="sha256:" + "2" * 64),
-                mock.patch("odoo_devkit.local_runtime.read_base_python_catalogs", return_value=catalogs),
+                mock.patch(
+                    "odoo_devkit.local_runtime.read_base_python_catalogs",
+                    side_effect=lambda *, platforms, **_kwargs: tuple(
+                        catalog for catalog in catalogs if catalog.platform in platforms
+                    ),
+                ) as read_catalogs,
                 mock.patch(
                     "odoo_devkit.local_runtime.run_command", side_effect=local_runtime.RuntimeCommandError("fixture build failed")
                 ) as command,
@@ -1494,7 +1503,10 @@ homepage = true
                 )
                 resolve_source.reset_mock()
                 command.side_effect = execute
-                with mock.patch.dict(os.environ, {"ODOO_DEVKIT_SOURCE_GITHUB_TOKEN": "synthetic-build-token"}):
+                with mock.patch.dict(
+                    os.environ,
+                    {"ODOO_DEVKIT_SOURCE_GITHUB_TOKEN": "synthetic-build-token", "DOCKER_DEFAULT_PLATFORM": local_platform},
+                ):
                     local_runtime.build_runtime(manifest=manifest, runtime_repo_path=runtime_root, no_cache=True)
                 self.assertEqual({call.kwargs["github_token"] for call in resolve_source.call_args_list}, {"synthetic-build-token"})
             self.assertTrue(overlay.is_file())
@@ -1513,7 +1525,7 @@ homepage = true
                 tenant_source=tenant_source,
                 runtime_source=runtime_source,
                 shared_addons_source=None,
-                catalogs=catalogs,
+                catalogs=tuple(catalog for catalog in catalogs if catalog.platform == local_platform),
             )
             self.assertEqual(hashlib.sha256(staged_locks[0]).hexdigest(), staged.tenant_lock_sha256)
             self.assertEqual((tenant_root / "uv.lock").read_bytes(), source_lock)

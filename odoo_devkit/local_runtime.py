@@ -33,7 +33,7 @@ from .artifact_provenance import (
     normalize_git_commit,
     normalize_repository_identity,
 )
-from .base_python import BASE_PYTHON_PLATFORMS, BasePythonCatalog, read_base_python_catalogs
+from .base_python import DEFAULT_ODOO_PLATFORM, BasePythonCatalog, read_base_python_catalogs
 from .dependency_workspace import (
     DependencyWorkspaceError,
     derive_base_python_lock,
@@ -63,7 +63,7 @@ expand_addon_paths = cast(_ExpandAddonPaths, runpy.run_path(str(_addon_path_scri
 
 ScalarValue = str | int | float | bool
 ScalarMap = dict[str, ScalarValue]
-DEFAULT_ARTIFACT_IMAGE_PLATFORMS = BASE_PYTHON_PLATFORMS
+DEFAULT_ARTIFACT_IMAGE_PLATFORMS = (DEFAULT_ODOO_PLATFORM,)
 GIT_SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
 DEPENDENCY_SOURCE_REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 ARTIFACT_SOURCE_ENV_KEYS = ("ODOO_ADDON_REPOSITORIES", "OPENUPGRADE_ADDON_REPOSITORY")
@@ -581,8 +581,9 @@ def build_runtime(*, manifest: WorkspaceManifest, runtime_repo_path: Path, no_ca
     for key in ("ODOO_BASE_RUNTIME_IMAGE", "ODOO_BASE_DEVTOOLS_IMAGE"):
         repository, _ = split_image_reference(values[key])
         values[key] = f"{repository}@{resolve_image_digest(values[key])}"
-    catalogs = read_base_python_catalogs(image=values["ODOO_BASE_RUNTIME_IMAGE"], platforms=DEFAULT_ARTIFACT_IMAGE_PLATFORMS)
     build_environment = command_execution_env()
+    platform = build_environment.get("DOCKER_DEFAULT_PLATFORM") or DEFAULT_ODOO_PLATFORM
+    catalogs = read_base_python_catalogs(image=values["ODOO_BASE_RUNTIME_IMAGE"], platforms=(platform,))
     if github_token is not None:
         build_environment["GITHUB_TOKEN"] = github_token
     tenant_root = manifest.tenant_repo.resolve_path(manifest_directory=manifest.manifest_directory)
@@ -608,13 +609,14 @@ def build_runtime(*, manifest: WorkspaceManifest, runtime_repo_path: Path, no_ca
                 {
                     "services": {
                         "web": {
+                            "platform": platform,
                             "build": {
                                 "context": str(staged_root),
                                 "dockerfile": "docker/Dockerfile",
                                 "target": values["COMPOSE_BUILD_TARGET"],
                                 "args": {key: values.get(key, "") for key in ARTIFACT_PUBLISH_BUILD_ARG_KEYS},
                                 "secrets": ["github_token"],
-                            }
+                            },
                         }
                     }
                 }

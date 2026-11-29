@@ -13,7 +13,7 @@ from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit
 
 from .atomic_files import atomic_write_bytes
-from .base_python import BASE_PYTHON_PLATFORMS, PLATFORM_MACHINES, BasePythonCatalog
+from .base_python import DEFAULT_ODOO_PLATFORM, PLATFORM_MACHINES, BasePythonCatalog
 from .manifest import WorkspaceManifest
 
 DependencyProjectOwner = Literal["tenant", "shared_addons"]
@@ -135,7 +135,7 @@ def manifest_base_python_catalogs(manifest: WorkspaceManifest) -> tuple[BasePyth
     ensure_registry_auth_for_base_images(auth_values)
     repository, _ = split_image_reference(image)
     immutable = f"{repository}@{resolve_image_digest(image)}"
-    return read_base_python_catalogs(image=immutable, platforms=BASE_PYTHON_PLATFORMS)
+    return read_base_python_catalogs(image=immutable, platforms=(DEFAULT_ODOO_PLATFORM,))
 
 
 class DependencyNormalizationInput(TypedDict):

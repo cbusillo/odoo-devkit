@@ -302,9 +302,10 @@ identity. Addon CI derives temporary locks from the exact published image it
 builds FROM. Artifact builds use the same resolver with immutable committed
 source snapshots and the exact resolved base digest for every target platform.
 Artifact builds read only the requested platforms' catalogs. Different
-architecture catalogs receive architecture markers in the universal lock. Other
-base catalog reads, including dependency preparation and addon CI, use
-`linux/amd64`. Catalog extraction uses the existing Docker cache. Local builds require manifest `[build]` base inputs,
+architecture catalogs receive architecture markers in the universal lock. Dependency preparation
+uses the default catalog. Local runtime and addon CI builds also use that
+default and honor an explicit `DOCKER_DEFAULT_PLATFORM` for both the catalog
+and the build. Catalog extraction uses the existing Docker cache. Local builds require manifest `[build]` base inputs,
 just as artifact builds do.
 
 The local build generates its Compose build definition, so a fresh devkit

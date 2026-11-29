@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+from .base_python import DEFAULT_ODOO_PLATFORM
 from .dependency_workspace import inspect_dependency_workspace, normalize_dependency_workspace, prepare_dependency_workspace
 from .manifest import WorkspaceManifest, load_workspace_manifest
 from .pycharm_sources import INSPECTION_PROFILE, prepare_odoo_sources
@@ -173,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--platform",
         action="append",
         default=[],
-        help="Target platform for artifact image builds. May be provided more than once; defaults to linux/amd64.",
+        help=f"Target platform for artifact image builds. Repeat for multiple targets. Defaults to {DEFAULT_ODOO_PLATFORM}.",
     )
     runtime_publish_parser.set_defaults(handler=_handle_runtime_publish)
 

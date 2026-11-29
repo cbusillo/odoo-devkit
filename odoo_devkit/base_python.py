@@ -14,7 +14,7 @@ BASE_PYTHON_CATALOG_PATH = "/opt/launchplane/base-python-constraints.txt"
 _EXACT = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([0-9][A-Za-z0-9.!+_-]*)")
 _IMMUTABLE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 PLATFORM_MACHINES = {"linux/amd64": ("x86_64", "AMD64"), "linux/arm64": ("aarch64", "arm64")}
-BASE_PYTHON_PLATFORMS = ("linux/amd64",)
+DEFAULT_ODOO_PLATFORM = "linux/amd64"
 
 
 @dataclass(frozen=True)
