@@ -22,7 +22,7 @@ from typing import Literal, TypedDict
 from .addon_shards.history import read_timing_history
 from .addon_shards.inventory import PARALLEL_WORKERS
 from .artifact_inputs import effective_artifact_input_sources, load_artifact_inputs_definition
-from .base_python import BASE_PYTHON_PLATFORMS, read_base_python_catalogs
+from .base_python import DEFAULT_ODOO_PLATFORM, read_base_python_catalogs
 from .dependency_workspace import derive_base_python_lock, stage_publishable_dependency_workspace
 from .manifest import WorkspaceManifest, load_workspace_manifest
 
@@ -196,7 +196,8 @@ def build_test_image(image: str, tenant: Path | None, context: Path, tag: str, *
 
     repository, _ = split_image_reference(image)
     image = f"{repository}@{resolve_image_digest(image)}"
-    base_catalogs = read_base_python_catalogs(image=image, platforms=BASE_PYTHON_PLATFORMS)
+    platform = os.environ.get("DOCKER_DEFAULT_PLATFORM") or DEFAULT_ODOO_PLATFORM
+    base_catalogs = read_base_python_catalogs(image=image, platforms=(platform,))
     catalogs = []
     for name in ("runtime-python", "addon-tests"):
         staged = context / name
@@ -258,7 +259,7 @@ def build_test_image(image: str, tenant: Path | None, context: Path, tag: str, *
         "&& uv pip check --python /venv/bin/python\nUSER ubuntu\n",
         encoding="utf-8",
     )
-    command(["docker", "build", "--build-arg", f"BASE_IMAGE={image}", "--tag", tag, str(context)])
+    command(["docker", "build", "--platform", platform, "--build-arg", f"BASE_IMAGE={image}", "--tag", tag, str(context)])
 
 
 def stage_parallel_tests(workers: int, container: str, output: Path, method_seconds: dict[str, float]) -> None:

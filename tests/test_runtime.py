@@ -77,7 +77,7 @@ class RuntimeCommandTests(unittest.TestCase):
                 BasePythonCatalog(image, platform, ("idna==3.11",)) for platform in platforms
             ),
         )
-        catalog_patch.start()
+        self.read_base_python_catalogs = catalog_patch.start()
         self.addCleanup(catalog_patch.stop)
 
     def tearDown(self) -> None:
@@ -1448,13 +1448,17 @@ homepage = true
             runtime_values_path = runtime_root / ".platform/env/opw.local.env"
             overlay = runtime_root / ".platform/env/opw.local.dependencies.json"
             staged_locks = []
+            local_platform = "linux/arm64"
 
             def execute(*, command: list[str], environment_overrides: dict[str, str], **_kwargs: object) -> None:
                 stage = Path(command[-3]).parent
                 self.assertTrue((stage / "addons/opw_custom/static/src/shared/file.js").is_file())
                 self.assertFalse((stage / "addons/opw_custom/static/src/shared/ignored.private").exists())
                 self.assertEqual(environment_overrides["GITHUB_TOKEN"], "synthetic-build-token")
-                build = json.loads((stage / "compose.json").read_text())["services"]["web"]["build"]
+                service = json.loads((stage / "compose.json").read_text())["services"]["web"]
+                self.assertEqual(service["platform"], local_platform)
+                self.assertEqual(read_catalogs.call_args.kwargs["platforms"], (service["platform"],))
+                build = service["build"]
                 self.assertEqual(
                     build["args"]["ODOO_ADDON_REPOSITORIES"].split(","),
                     [f"{repository}@{commit}" for repository, commit in resolved_sources.items()],
@@ -1481,7 +1485,12 @@ homepage = true
                 ) as resolve_source,
                 mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"),
                 mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value="sha256:" + "2" * 64),
-                mock.patch("odoo_devkit.local_runtime.read_base_python_catalogs", return_value=catalogs),
+                mock.patch(
+                    "odoo_devkit.local_runtime.read_base_python_catalogs",
+                    side_effect=lambda *, platforms, **_kwargs: tuple(
+                        catalog for catalog in catalogs if catalog.platform in platforms
+                    ),
+                ) as read_catalogs,
                 mock.patch(
                     "odoo_devkit.local_runtime.run_command", side_effect=local_runtime.RuntimeCommandError("fixture build failed")
                 ) as command,
@@ -1494,7 +1503,10 @@ homepage = true
                 )
                 resolve_source.reset_mock()
                 command.side_effect = execute
-                with mock.patch.dict(os.environ, {"ODOO_DEVKIT_SOURCE_GITHUB_TOKEN": "synthetic-build-token"}):
+                with mock.patch.dict(
+                    os.environ,
+                    {"ODOO_DEVKIT_SOURCE_GITHUB_TOKEN": "synthetic-build-token", "DOCKER_DEFAULT_PLATFORM": local_platform},
+                ):
                     local_runtime.build_runtime(manifest=manifest, runtime_repo_path=runtime_root, no_cache=True)
                 self.assertEqual({call.kwargs["github_token"] for call in resolve_source.call_args_list}, {"synthetic-build-token"})
             self.assertTrue(overlay.is_file())
@@ -1513,7 +1525,7 @@ homepage = true
                 tenant_source=tenant_source,
                 runtime_source=runtime_source,
                 shared_addons_source=None,
-                catalogs=catalogs,
+                catalogs=tuple(catalog for catalog in catalogs if catalog.platform == local_platform),
             )
             self.assertEqual(hashlib.sha256(staged_locks[0]).hexdigest(), staged.tenant_lock_sha256)
             self.assertEqual((tenant_root / "uv.lock").read_bytes(), source_lock)
@@ -1557,6 +1569,7 @@ homepage = true
             manifest = replace(manifest, devkit_repo=manifest.runtime_repo)
             original_manifest = manifest.manifest_path.read_bytes()
             output = temp_root / "check.json"
+            requested_platforms = ("linux/arm64",)
             runner_uv = temp_root / "uv"
             runner_uv.write_text(
                 """#!/bin/sh
@@ -1621,7 +1634,7 @@ exec "$FIXTURE_UV" "$@"
                     devkit_commit=commit,
                     output_file=output,
                     no_cache=False,
-                    platforms=("linux/amd64", "linux/arm64"),
+                    platforms=requested_platforms,
                 )
             builds = [command for command in commands if command[:3] == ["docker", "buildx", "bake"]]
             self.assertEqual(len(builds), 1)
@@ -1630,7 +1643,8 @@ exec "$FIXTURE_UV" "$@"
             push_auth.assert_not_called()
             dependency_provenance = payload["dependency_provenance"]
             assert isinstance(dependency_provenance, dict)
-            self.assertEqual(dependency_provenance["target_platforms"], ["linux/amd64", "linux/arm64"])
+            self.assertEqual(dependency_provenance["target_platforms"], list(requested_platforms))
+            self.assertEqual(self.read_base_python_catalogs.call_args.kwargs["platforms"], requested_platforms)
             locks = {lock["scope"]: lock["sha256"] for lock in dependency_provenance["uv_locks"]}
             self.assertEqual(locks["tenant"], payload["tenant_lock_sha256"])
             self.assertEqual(locks["support_runtime"], payload["support_lock_sha256"])

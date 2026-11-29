@@ -60,6 +60,9 @@ other value types and non-table entries are rejected when the manifest loads.
 
 Non-local `platform runtime publish` is invoked by the product's own build
 workflow, which supplies the required runtime-environment payload.
+`runtime publish` and `runtime check-artifact` default to `linux/amd64`.
+Use `--platform` once per target when the selected base images provide
+other platforms.
 
 Hosted startup honors `ODOO_PROXY_MODE` in its generated Odoo configuration.
 Set it to `True` through the lane's managed runtime settings when Odoo sits
@@ -298,10 +301,11 @@ markers identify the baseline without requiring a remote or claiming a release
 identity. Addon CI derives temporary locks from the exact published image it
 builds FROM. Artifact builds use the same resolver with immutable committed
 source snapshots and the exact resolved base digest for every target platform.
-Different architecture catalogs receive architecture markers in the universal
-lock. Catalog extraction may download both platform images, even for a single
-platform build; it uses the existing Docker cache. No checked-in base package
-list is authoritative. Local builds require manifest `[build]` base inputs,
+Artifact builds read only the requested platforms' catalogs. Different
+architecture catalogs receive architecture markers in the universal lock. Dependency preparation
+uses the default catalog. Local runtime and addon CI builds also use that
+default and honor an explicit `DOCKER_DEFAULT_PLATFORM` for both the catalog
+and the build. Catalog extraction uses the existing Docker cache. Local builds require manifest `[build]` base inputs,
 just as artifact builds do.
 
 The local build generates its Compose build definition, so a fresh devkit
