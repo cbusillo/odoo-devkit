@@ -173,7 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--platform",
         action="append",
         default=[],
-        help="Target platform for artifact image builds. May be provided more than once; defaults to linux/amd64 and linux/arm64.",
+        help="Target platform for artifact image builds. May be provided more than once; defaults to linux/amd64.",
     )
     runtime_publish_parser.set_defaults(handler=_handle_runtime_publish)
 

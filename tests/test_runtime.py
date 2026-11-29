@@ -77,7 +77,7 @@ class RuntimeCommandTests(unittest.TestCase):
                 BasePythonCatalog(image, platform, ("idna==3.11",)) for platform in platforms
             ),
         )
-        catalog_patch.start()
+        self.read_base_python_catalogs = catalog_patch.start()
         self.addCleanup(catalog_patch.stop)
 
     def tearDown(self) -> None:
@@ -1557,6 +1557,7 @@ homepage = true
             manifest = replace(manifest, devkit_repo=manifest.runtime_repo)
             original_manifest = manifest.manifest_path.read_bytes()
             output = temp_root / "check.json"
+            requested_platforms = ("linux/arm64",)
             runner_uv = temp_root / "uv"
             runner_uv.write_text(
                 """#!/bin/sh
@@ -1621,7 +1622,7 @@ exec "$FIXTURE_UV" "$@"
                     devkit_commit=commit,
                     output_file=output,
                     no_cache=False,
-                    platforms=("linux/amd64", "linux/arm64"),
+                    platforms=requested_platforms,
                 )
             builds = [command for command in commands if command[:3] == ["docker", "buildx", "bake"]]
             self.assertEqual(len(builds), 1)
@@ -1630,7 +1631,8 @@ exec "$FIXTURE_UV" "$@"
             push_auth.assert_not_called()
             dependency_provenance = payload["dependency_provenance"]
             assert isinstance(dependency_provenance, dict)
-            self.assertEqual(dependency_provenance["target_platforms"], ["linux/amd64", "linux/arm64"])
+            self.assertEqual(dependency_provenance["target_platforms"], list(requested_platforms))
+            self.assertEqual(self.read_base_python_catalogs.call_args.kwargs["platforms"], requested_platforms)
             locks = {lock["scope"]: lock["sha256"] for lock in dependency_provenance["uv_locks"]}
             self.assertEqual(locks["tenant"], payload["tenant_lock_sha256"])
             self.assertEqual(locks["support_runtime"], payload["support_lock_sha256"])

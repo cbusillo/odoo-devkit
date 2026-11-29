@@ -742,9 +742,7 @@ def publish_runtime_artifact(
         "ODOO_BASE_DEVTOOLS_IMAGE": devtools_base_provenance.digest_reference,
     }
     try:
-        base_catalogs = read_base_python_catalogs(
-            image=runtime_base_provenance.digest_reference, platforms=DEFAULT_ARTIFACT_IMAGE_PLATFORMS
-        )
+        base_catalogs = read_base_python_catalogs(image=runtime_base_provenance.digest_reference, platforms=normalized_platforms)
     except ValueError as error:
         raise RuntimeCommandError(str(error)) from error
 
