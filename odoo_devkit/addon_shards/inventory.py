@@ -3,6 +3,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
+from itertools import pairwise
+from statistics import mean
 
 PARALLEL_WORKERS = (2, 4)
 
@@ -20,6 +23,7 @@ class Inventory:
     post_install: list[str] = field(default_factory=list)
     hoot: list[str] = field(default_factory=list)
     tours: list[str] = field(default_factory=list)
+    post_install_timestamps: list[str] = field(default_factory=list)
 
 
 def same_inventory(actual: list[str], expected: list[str], label: str) -> None:
@@ -44,12 +48,16 @@ def read_inventory(log: str) -> Inventory:
             if post:
                 raise ValueError("Repeated post-install phase")
             post = True
-        if test := _NATIVE.search(line):
+        test = _NATIVE.search(line)
+        terminal = _POST_END.search(line)
+        if terminal or (post and test):
+            inventory.post_install_timestamps.append(" ".join(line.split(maxsplit=2)[:2]))
+        if test:
             database, module, method = test.groups()
             databases.add(database)
             name = f"{module}.{method}"
             (inventory.post_install if post else inventory.at_install).append(name)
-        if terminal := _POST_END.search(line):
+        if terminal:
             post_counts.append(int(terminal[1]))
         if result := _RESULT.search(line):
             summaries.append(result.groups())
@@ -89,12 +97,30 @@ def read_inventory(log: str) -> Inventory:
     return inventory
 
 
-def split_classes(tests: list[str], workers: int) -> list[list[str]]:
+def class_method_seconds(log: str) -> dict[str, float]:
+    inventory = read_inventory(log)
+    if not inventory.post_install:
+        return {}
+    starts = [datetime.fromisoformat(stamp) for stamp in inventory.post_install_timestamps]
+    intervals: dict[str, list[float]] = {}
+    for test, (start, end) in zip(inventory.post_install, pairwise(starts), strict=True):
+        seconds = (end - start).total_seconds()
+        if seconds < 0:
+            raise ValueError("Addon timing timestamps went backwards")
+        intervals.setdefault(test.rsplit(".", 1)[0], []).append(seconds)
+    return {group: max(mean(times), 0.001) for group, times in intervals.items()}
+
+
+def split_classes(tests: list[str], workers: int, method_seconds: dict[str, float] | None = None) -> list[list[str]]:
     if workers not in PARALLEL_WORKERS:
         raise ValueError(f"Unsupported parallel worker count: {workers}")
-    loads = [0] * workers
+    loads = [0.0] * workers
     owners = {}
-    weights = Counter(name.rsplit(".", 1)[0] for name in tests)
+    counts = Counter(name.rsplit(".", 1)[0] for name in tests)
+    timings = method_seconds or {}
+    known = {group: timings[group] for group in counts if group in timings}
+    fallback = sum(known[group] * counts[group] for group in known) / sum(counts[group] for group in known) if known else 1.0
+    weights = {group: count * known.get(group, fallback) for group, count in counts.items()}
     for group, weight in sorted(weights.items(), key=lambda item: (-item[1], item[0])):
         slot = loads.index(min(loads))
         owners[group] = slot

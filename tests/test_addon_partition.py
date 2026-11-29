@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import json
 import os
 import subprocess
 import tempfile
@@ -8,7 +10,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import cast
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
+from odoo_devkit.addon_shards.history import timings_from_archive
 from odoo_devkit.addon_shards.inventory import Inventory, read_inventory, split_classes
 from odoo_devkit.addon_shards.runner import ParallelRun
 from odoo_devkit.addon_shards.suite import select_worker_suite
@@ -65,6 +69,33 @@ class AddonPartitionTests(unittest.TestCase):
         self.assertEqual(len(inventory.at_install), 1)
         with self.assertRaises(ValueError):
             split_classes(inventory.post_install, 4)
+
+    def test_prior_worker_log_moves_a_slow_class_to_its_own_worker(self) -> None:
+        logger = "odoo.addons.example.tests"
+        lines = [
+            ("00", "odoo.service.server: Starting post tests"),
+            ("10", f"{logger}: Starting Alpha.test_first ..."),
+            ("11", f"{logger}: Starting Alpha.test_second ..."),
+            ("12", f"{logger}: Starting Beta.test_fast ..."),
+            ("13", f"{logger}: Starting Zulu.test_slow ..."),
+            ("43", "odoo.service.server: 4 post-tests in 43s"),
+            ("44", "odoo.tests.result: 0 failed, 0 error(s) of 4 tests when loading database 'ci'"),
+        ]
+        log = "\n".join(f"2026-01-01 00:00:{seconds},000 1 INFO ci {message}" for seconds, message in lines)
+        tests = read_inventory(log).post_install
+        tests.append("example.tests.New.test_new")
+        self.assertGreater(len(next(group for group in split_classes(tests, 2) if tests[3] in group)), 1)
+        evidence = io.BytesIO()
+        addons, version = ["example"], "20.0"
+        with ZipFile(evidence, "w") as archive:
+            archive.writestr("shards/0.log", log)
+            archive.writestr("shards/0-exits.json", json.dumps({"0": 0}))
+            archive.writestr("result.json", json.dumps({"state": "passed", "addons": addons, "odoo_version": version}))
+        with ZipFile(evidence) as archive:
+            timings = timings_from_archive(archive, addons, version)
+            with self.assertRaises(ValueError):
+                timings_from_archive(archive, ["other"], version)
+        self.assertCountEqual(split_classes(tests, 2, timings), [[tests[3]], tests[:3] + tests[4:]])
 
     def test_four_workers_launch_with_isolated_databases_files_and_ports(self) -> None:
         methods = [f"example.tests.Case{i}.test_native" for i in range(7)]

@@ -19,6 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from .addon_shards.history import read_timing_history
 from .addon_shards.inventory import PARALLEL_WORKERS
 from .artifact_inputs import effective_artifact_input_sources, load_artifact_inputs_definition
 from .base_python import BASE_PYTHON_PLATFORMS, read_base_python_catalogs
@@ -134,7 +135,7 @@ def read_installed_addons(database_container: str) -> list[str]:
 
 
 def execution_environment() -> dict[str, str]:
-    return {key: value for key, value in os.environ.items() if key != "ADDON_CI_SOURCE_TOKEN"}
+    return {key: value for key, value in os.environ.items() if key not in {"ADDON_CI_SOURCE_TOKEN", "ADDON_CI_HISTORY_TOKEN"}}
 
 
 def command(args: list[str], *, capture: bool = False, timeout: int = 1800) -> subprocess.CompletedProcess[str]:
@@ -260,7 +261,7 @@ def build_test_image(image: str, tenant: Path | None, context: Path, tag: str, *
     command(["docker", "build", "--build-arg", f"BASE_IMAGE={image}", "--tag", tag, str(context)])
 
 
-def stage_parallel_tests(workers: int, container: str, output: Path) -> None:
+def stage_parallel_tests(workers: int, container: str, output: Path, method_seconds: dict[str, float]) -> None:
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         staged = Path(temp)
         scripts = staged / "ci-runner"
@@ -274,7 +275,7 @@ def stage_parallel_tests(workers: int, container: str, output: Path) -> None:
             shutil.copyfile(Path(__file__).with_name("addon_shards") / filename, destination)
             destination.chmod(0o755 if filename == "suite.py" else 0o644)
         settings_file = scripts / "settings.json"
-        settings_file.write_text(json.dumps({"workers": workers}))
+        settings_file.write_text(json.dumps({"workers": workers, "method_seconds": method_seconds}))
         settings_file.chmod(0o644)
         command(["docker", "cp", str(scripts), f"{container}:/opt/ci-runner"])
 
@@ -499,7 +500,7 @@ def run_tests(
         copy_test_inputs(inputs, test_container, output)
         if parallel_workers is not None:
             (output / "shards").mkdir()
-            stage_parallel_tests(parallel_workers, test_container, output)
+            stage_parallel_tests(parallel_workers, test_container, output, read_timing_history(owned_addons, version))
         with (output / "odoo.log").open("w", encoding="utf-8") as log_file:
             try:
                 completed = subprocess.run(
