@@ -360,3 +360,26 @@ values and digests into a `Renovate-Updates` JSON commit trailer. Launchplane
 uses that immutable signed evidence for its existing dependency-update train
 admission. Renovate does not merge changes; majors and incomplete metadata
 remain for agent review.
+
+## Security reporting
+
+Use the repository's [security policy](https://github.com/cbusillo/odoo-devkit/security/policy) to report a vulnerability.
+
+Include the command you ran. Omit database dumps and tenant names.
+
+### Supported versions
+
+Security fixes target the current `main` branch. There are no separate
+supported release lines.
+
+### Scope
+
+Relevant reports include:
+
+- generated workspace or runtime files exposing secrets or credentials;
+- data workflow commands that leak or mishandle database contents;
+- commands that act on a different environment or database than the one
+  requested; and
+- dependency or GitHub Actions supply-chain problems.
+
+Problems in Odoo itself should go to Odoo S.A.
