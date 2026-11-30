@@ -16,6 +16,9 @@ Renovate opens a pull request for each alert it can fix.
   manager matches no files unless a config names them. Pull requests land
   through the merge train. Qualifying signed dependency updates can enter
   automatically, and updates that need agent review use checked Ready.
+  It pins GitHub Actions and reusable workflows to commit SHAs, with the
+  version in a comment. Initial pins use the weekly window and the regular
+  per-repository PR limit.
 - [`renovate/devkit-pin.json`](../../renovate/devkit-pin.json) moves a
   consumer's exact odoo-devkit pins, in `workspace.toml` and in workflow
   `uses:` references, to the head commit of devkit `main`

@@ -5,6 +5,7 @@
     "config:recommended",
     ":disableDependencyDashboard",
     "group:allNonMajor",
+    "helpers:pinGitHubActionDigests",
     "schedule:weekly"
   ],
   "commitBody": "Renovate-Updates: [{{#each upgrades}}{{{toJSON (toObject 'depName' depName 'updateType' updateType 'currentVersion' currentVersion 'newVersion' newVersion 'currentValue' currentValue 'newValue' newValue 'currentDigest' currentDigest 'newDigest' newDigest)}}}{{#unless @last}},{{/unless}}{{/each}}]",
