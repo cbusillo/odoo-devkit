@@ -53,18 +53,18 @@ opens no pull request.
 Each tenant's `workspace.toml` `[repos.devkit]` ref is its one devkit pin;
 `[repos.runtime]` names the same commit. Renovate moves it: the
 [devkit-pin preset](renovate.md), which each tenant's `renovate.json` extends,
-tracks the head commit of devkit `main` and opens one pull request per tenant that
-rewrites both refs to that exact commit. Until someone else pushes to its
-branch, Renovate updates the same pull request when `main` moves again. Tenant
-CI is the gate, and the merge train lands the pull request after an agent's
-review, like any engineering change.
+tracks the head commit of devkit `main` and rewrites both refs to that exact
+commit. The same pull request carries any changed Community base-image digests.
+Until someone else pushes to its branch, Renovate refreshes the pull request as
+those inputs change. Tenant CI is the gate, and the merge train lands the pull
+request after an agent's review.
 
-Renovate only rewrites the refs. Tenant CI runs `--check-build-tools` against
+Renovate only rewrites the pins. Tenant CI runs `--check-build-tools` against
 the pinned devkit, so a pin move that also needs addon build-tool or support
 lock changes fails there; the reviewing agent runs `--apply` with the same
 commit on that branch. Renovate then stops updating that branch, so the agent
-owns it until it lands: land it at that commit, and Renovate proposes any later
-`main` commit in a new pull request.
+owns both devkit and image updates in that branch until it lands. After that,
+Renovate proposes any remaining pin updates in a new pull request.
 
 ## Rollout Order
 

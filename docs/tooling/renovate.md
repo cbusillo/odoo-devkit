@@ -7,9 +7,10 @@ Renovate opens a pull request for each alert it can fix.
 
 ## Presets
 
-- [`renovate/default.json`](../../renovate/default.json) is the shared setup:
-  a weekly schedule, one grouped pull request for minor and patch updates,
-  majors as separate pull requests, no automerge, and the Client test notes
+- [The shared default](https://github.com/cbusillo/.github/blob/main/renovate/default.json)
+  uses a weekly schedule, one grouped pull request for minor and patch updates
+  and another for pins and digests. It keeps majors separate, enables the
+  Dependency Dashboard with autoclose, and supplies the Client test notes
   section that Client repositories require. It also tracks dependencies
   pinned in PEP 723 `# /// script` blocks in any Python file, including under
   `tests/`, which `config:recommended` otherwise skips; Renovate's `pep723`
@@ -17,9 +18,9 @@ Renovate opens a pull request for each alert it can fix.
   through the merge train. Qualifying signed dependency updates can enter
   automatically, and updates that need agent review use checked Ready.
   It pins GitHub Actions and reusable workflows to commit SHAs, with the
-  version in a comment. Initial pins use the weekly window and the regular
-  per-repository PR limit.
-- [`renovate/devkit-pin.json`](../../renovate/devkit-pin.json) moves a
+  version in a comment. Initial pins use the weekly window.
+- [`renovate/devkit-pin.json`](../../renovate/devkit-pin.json) comes after
+  the shared default in a consumer's `extends` list. It moves a
   consumer's exact odoo-devkit pins, in `workspace.toml` and in workflow
   `uses:` references, to the head commit of devkit `main`
   ([build-tool upgrades](build-tool-upgrades.md#moving-the-pin)).
@@ -30,11 +31,13 @@ Renovate opens a pull request for each alert it can fix.
   unmerged conversion does not. Odoo 19 shared-addons pins stay unchanged.
   Shared-addons updates use ordinary visible pull requests, preview checks
   and the merge train. Production still requires Client release acceptance.
-  For Community 20, the same preset proposes both digest-only base-image pins
-  together from the stable runtime and devtools tags. It also repairs one stale
-  pin when the other already matches. Before landing, check that both proposed
-  digests identify the same producer run in their manifest annotations. The two
-  stable tags are promoted separately.
+  For Community 20, the same preset groups the digest-only base-image pins from
+  the stable runtime and devtools tags with the devkit pins in one pull request.
+  It proposes whichever pins changed. Shared-addons has its own pull request.
+  Renovate updates both groups as soon as it sees a change and refreshes open
+  pull requests in place. Before landing an image update, check that both
+  digests identify the same producer run in their manifest annotations. The
+  two stable tags are promoted separately.
   When the base image changes Python series, update the image pins, the
   workspace Python version and the affected projects' `requires-python`
   ranges together, then regenerate the lockfile. The tenant preset disables
@@ -74,7 +77,7 @@ that extends the shared preset and adds only its own rules, each with a
 ```json
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>cbusillo/odoo-devkit//renovate/default"]
+  "extends": ["github>cbusillo/.github//renovate/default"]
 }
 ```
 
