@@ -1,0 +1,101 @@
+name: Odoo workspace CI
+description: Set up and validate a checked-out tenant workspace using its pinned repositories
+inputs:
+  tenant:
+    description: Tenant checkout path relative to the GitHub workspace
+    required: true
+  python-version:
+    description: Python version installed by the calling job for reading the manifest
+    required: true
+  dependency-export:
+    description: Export destination, absolute or relative to the tenant checkout
+    required: true
+  check-tracked-export:
+    description: Export offline and verify the tracked file has not changed
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Resolve pinned workspace refs
+      id: workspace-refs
+      shell: bash
+      working-directory: ${{ inputs.tenant }}
+      env:
+        PYTHON_VERSION: ${{ inputs.python-version }}
+      run: |
+        uv run --no-project --python "$PYTHON_VERSION" python - <<'PY'
+        import os
+        import re
+        import tomllib
+        from pathlib import Path
+
+        repos = tomllib.loads(Path("workspace.toml").read_text())["repos"]
+        devkit_ref = repos["devkit"]["ref"]
+        if devkit_ref != repos["runtime"]["ref"]:
+            raise SystemExit("workspace devkit and runtime refs must match")
+        if not re.fullmatch(r"[0-9a-f]{40}", devkit_ref):
+            raise SystemExit("workspace devkit ref must be an exact lowercase 40-character Git commit")
+        shared_addons = repos["shared_addons"]
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write(f"ref={devkit_ref}\n")
+            output.write(f"shared_repository={shared_addons['repository']}\n")
+            output.write(f"shared_ref={shared_addons['ref']}\n")
+        PY
+
+    - name: Checkout devkit repo
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        repository: cbusillo/odoo-devkit
+        path: odoo-devkit
+        ref: ${{ steps.workspace-refs.outputs.ref }}
+        persist-credentials: false
+
+    - name: Check build tools against the pinned devkit
+      shell: bash
+      working-directory: ${{ inputs.tenant }}
+      env:
+        DEVKIT_REF: ${{ steps.workspace-refs.outputs.ref }}
+      run: |
+        uv --directory ../odoo-devkit run python -m odoo_devkit.build_tool_sync \
+          --tenant-root "$PWD" --devkit-root "$PWD/../odoo-devkit" \
+          --devkit-ref "$DEVKIT_REF" --check-build-tools
+
+    - name: Checkout shared addons repo
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        repository: ${{ steps.workspace-refs.outputs.shared_repository }}
+        ref: ${{ steps.workspace-refs.outputs.shared_ref }}
+        path: odoo-shared-addons
+
+    - name: Check tenant dependency workspace
+      shell: bash
+      working-directory: ${{ inputs.tenant }}
+      run: uv --directory ../odoo-devkit run platform dependencies check --manifest "$PWD/workspace.toml"
+
+    - name: Verify frozen tenant dependency export
+      shell: bash
+      working-directory: ${{ inputs.tenant }}
+      env:
+        DEPENDENCY_EXPORT: ${{ inputs.dependency-export }}
+        CHECK_TRACKED_EXPORT: ${{ inputs.check-tracked-export }}
+      run: |
+        uv lock --check --offline --no-config
+        export_options=()
+        if [[ "$CHECK_TRACKED_EXPORT" == true ]]; then
+          export_options+=(--offline)
+        fi
+        uv export --frozen "${export_options[@]}" --all-packages --no-emit-workspace \
+          --no-default-groups --no-config --output-file "$DEPENDENCY_EXPORT"
+        if [[ "$CHECK_TRACKED_EXPORT" == true ]]; then
+          git diff --exit-code -- "$DEPENDENCY_EXPORT"
+        fi
+
+    - name: Sync workspace
+      shell: bash
+      working-directory: ${{ inputs.tenant }}
+      run: ./scripts/workspace-sync
+
+    - name: Report workspace status
+      shell: bash
+      working-directory: ${{ inputs.tenant }}
+      run: ./scripts/workspace-status
