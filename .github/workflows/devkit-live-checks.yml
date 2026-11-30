@@ -34,9 +34,9 @@ jobs:
             image: ghcr.io/cbusillo/odoo-docker:20.0-devtools@sha256:cda566f13e1539bd31b39a94463bb5f37c6551e547fdfa9917c2e677a490170b
             shared_ref: 158bec70b8c216a47d6f86510dcad8c769db6d19
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Checkout the real settings addon and its test loader
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: cbusillo/odoo-shared-addons
           ref: ${{ matrix.shared_ref }}
@@ -44,7 +44,7 @@ jobs:
           sparse-checkout: |
             launchplane_settings
             test_support
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Record settings source
         run: |
           mkdir -p ci-evidence
@@ -61,7 +61,7 @@ jobs:
           --timeout 750
       - name: Preserve live-check evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: devkit-live-checks-${{ matrix.series }}
           path: ci-evidence
