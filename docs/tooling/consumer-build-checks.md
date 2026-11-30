@@ -1,5 +1,21 @@
 # Tenant Consumer-Build Checks
 
+## Workspace contract CI
+
+The [Odoo workspace CI action](../../.github/actions/workspace-ci/action.yml)
+runs the common workspace checks in a tenant's CI job. Pin the action to a
+Devkit commit. Check out the tenant and install uv and the tenant's Python
+version before calling it. Keep repository-specific tests in the caller.
+
+Pass the top-level tenant checkout directory, Python version, and dependency
+export destination. The tenant checkout is a sibling of `odoo-devkit` and
+`odoo-shared-addons`.
+For a tracked export, set `check-tracked-export` to `'true'` to compare the
+offline export with the checked-in file. The action reads workspace repository
+refs from the tenant manifest. The action pin selects the CI code, and the
+manifest refs select the workspace checkouts. The devkit and runtime refs
+must be the same full commit SHA.
+
 ## Source-only PR screening
 
 After checking out the tenant, devkit and shared addons at the consumer's
