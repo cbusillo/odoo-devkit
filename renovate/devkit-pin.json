@@ -57,23 +57,26 @@
       "enabled": false
     },
     {
-      "matchManagers": ["custom.regex"],
-      "matchDepNames": ["cbusillo/odoo-devkit"],
-      "commitMessageTopic": "odoo-devkit pin",
-      "schedule": ["at any time"]
+      "matchManagers": ["custom.regex", "custom.jsonata"],
+      "matchDepNames": ["cbusillo/odoo-devkit", "ghcr.io/cbusillo/odoo-docker"],
+      "matchUpdateTypes": ["digest"],
+      "groupName": "Odoo devkit and base images",
+      "groupSlug": "cbusillo-odoo-devkit-digest",
+      "groupSingleUpdates": true,
+      "schedule": [],
+      "updateNotScheduled": true,
+      "minimumReleaseAge": null
     },
     {
       "matchManagers": ["custom.jsonata"],
       "matchDepNames": ["cbusillo/odoo-shared-addons"],
-      "commitMessageTopic": "shared-addons pin",
-      "schedule": ["at any time"]
-    },
-    {
-      "matchManagers": ["custom.jsonata"],
-      "matchDatasources": ["docker"],
-      "matchPackageNames": ["ghcr.io/cbusillo/odoo-docker"],
-      "groupName": "Odoo 20 base images",
-      "schedule": ["at any time"]
+      "matchUpdateTypes": ["digest"],
+      "groupName": "Odoo shared-addons pin",
+      "groupSlug": "cbusillo-odoo-shared-addons-digest",
+      "groupSingleUpdates": true,
+      "schedule": [],
+      "updateNotScheduled": true,
+      "minimumReleaseAge": null
     }
   ]
 }
