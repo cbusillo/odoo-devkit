@@ -2,7 +2,7 @@ name: Odoo workspace CI
 description: Set up and validate a checked-out tenant workspace using its pinned repositories
 inputs:
   tenant:
-    description: Tenant checkout path relative to the GitHub workspace
+    description: Top-level tenant checkout directory alongside odoo-devkit and odoo-shared-addons
     required: true
   python-version:
     description: Python version installed by the calling job for reading the manifest
