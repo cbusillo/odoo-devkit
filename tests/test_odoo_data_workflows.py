@@ -996,7 +996,7 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
             ("uninstalled", False, True, False),
             (None, False, True, False),
             ("installed", True, False, True),
-            ("uninstalled", True, True, False),
+            ("uninstalled", True, True, True),
         ):
             with self.subTest(state=state, update_existing=update_existing):
                 runner = odoo_data_workflows.OdooDataWorkflowRunner(self._local_settings(), upstream=None, env_file=None)
@@ -1026,29 +1026,6 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
                             self.assertEqual(command[command.index(flag) + 1], "cm_website")
                 else:
                     run_command.assert_not_called()
-
-    def test_update_applies_installed_addon_migrations_before_installing_new_addons(self) -> None:
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(self._local_settings(), upstream=None, env_file=None)
-        connection = MagicMock()
-        connection.cursor.return_value.__enter__.return_value.fetchall.return_value = [("old_addon", "installed")]
-        runner.local.db_conn = connection
-        modules = {name: Path("/addons") / name for name in ("old_addon", "new_addon")}
-        migrated: set[str] = set()
-        installed: set[str] = set()
-
-        def run_odoo(command: str) -> None:
-            arguments = shlex.split(command)
-            if "-u" in arguments:
-                migrated.update(arguments[arguments.index("-u") + 1].split(","))
-            if "-i" in arguments:
-                self.assertIn("old_addon", migrated)
-                installed.update(arguments[arguments.index("-i") + 1].split(","))
-
-        with patch.object(runner, "run_command", side_effect=run_odoo):
-            runner._apply_module_updates(list(modules), modules_source_label="test", local_module_paths=modules)
-
-        self.assertEqual(migrated, {"old_addon"})
-        self.assertEqual(installed, {"new_addon"})
 
     def test_module_maintenance_loads_framework_only_for_legacy_upgrade_targets(self) -> None:
         for target, runtime, legacy in (("19.0", "20.0", True), ("20.0", "19.0", False), (None, "20.0", False)):

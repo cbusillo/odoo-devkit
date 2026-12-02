@@ -3114,8 +3114,8 @@ with registry.cursor() as cr:
         finally:
             self._reset_db_connection()
 
-        to_install = sorted(name for name in found if name not in rows or rows[name] in ("uninstalled", "to remove"))
-        to_update = sorted(found.difference(to_install)) if update_existing else []
+        to_install = [name for name in found if name not in rows or rows.get(name) in ("uninstalled", "to remove")]
+        to_update = list(found) if update_existing else []
         if not to_install and not to_update:
             _logger.info("No addon installs or updates required for %s; skipping Odoo startup.", modules_source_label)
             return
@@ -3134,18 +3134,21 @@ with registry.cursor() as cr:
         cmd_parts += self._odoo_runtime_connection_flags()
         if self.local.openupgrade_enabled and self._uses_openupgrade_framework():
             cmd_parts += ["--load", "base,web,openupgrade_framework"]
+        if to_install:
+            cmd_parts += ["-i", ",".join(to_install)]
+        if to_update:
+            cmd_parts += ["-u", ",".join(to_update)]
+
         generated_config_path = "/volumes/config/_generated.conf"
         if Path(generated_config_path).exists():
             cmd_parts += ["--config", generated_config_path]
 
-        _logger.info("Updating: %s; Installing: %s", to_update or "none", to_install or "none")
+        command = " ".join(cmd_parts)
+        _logger.info("Installing: %s; Updating: %s", to_install or "none", to_update or "none")
         try:
-            for flag, modules in (("-u", to_update), ("-i", to_install)):
-                if not modules:
-                    continue
-                if self.local.copy_purpose:
-                    self.prepare_credentials_before_registry(restored_copy=True)
-                self.run_command(" ".join([*cmd_parts, flag, ",".join(modules)]))
+            if self.local.copy_purpose:
+                self.prepare_credentials_before_registry(restored_copy=True)
+            self.run_command(command)
         except subprocess.CalledProcessError as update_error:
             raise OdooRestorerError(f"Failed to install/update addons: {update_error}") from update_error
         finally:
