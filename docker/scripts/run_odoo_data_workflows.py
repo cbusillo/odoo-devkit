@@ -2649,9 +2649,9 @@ with registry.cursor() as cr:
             self.run_prepared_openupgrade()
             self.assert_major_upgrade_complete()
             self.set_major_upgrade_pending(pending=False)
-        self.install_addons(reason="post-deploy install")
         if not crossing:
             self.update_addons(reason="post-deploy upgrade")
+        self.install_addons(reason="post-deploy install")
         self.connect_to_db()
         self.reconcile_missing_manifest_install_queue()
         self.assert_install_queue_is_resolvable()
@@ -3114,8 +3114,8 @@ with registry.cursor() as cr:
         finally:
             self._reset_db_connection()
 
-        to_install = [name for name in found if name not in rows or rows.get(name) in ("uninstalled", "to remove")]
-        to_update = list(found) if update_existing else []
+        to_install = sorted(name for name in found if name not in rows or rows[name] in ("uninstalled", "to remove"))
+        to_update = sorted(found.difference(to_install)) if update_existing else []
         if not to_install and not to_update:
             _logger.info("No addon installs or updates required for %s; skipping Odoo startup.", modules_source_label)
             return
@@ -3134,21 +3134,18 @@ with registry.cursor() as cr:
         cmd_parts += self._odoo_runtime_connection_flags()
         if self.local.openupgrade_enabled and self._uses_openupgrade_framework():
             cmd_parts += ["--load", "base,web,openupgrade_framework"]
-        if to_install:
-            cmd_parts += ["-i", ",".join(to_install)]
-        if to_update:
-            cmd_parts += ["-u", ",".join(to_update)]
-
         generated_config_path = "/volumes/config/_generated.conf"
         if Path(generated_config_path).exists():
             cmd_parts += ["--config", generated_config_path]
 
-        command = " ".join(cmd_parts)
-        _logger.info("Installing: %s; Updating: %s", to_install or "none", to_update or "none")
+        _logger.info("Updating: %s; Installing: %s", to_update or "none", to_install or "none")
         try:
-            if self.local.copy_purpose:
-                self.prepare_credentials_before_registry(restored_copy=True)
-            self.run_command(command)
+            for flag, modules in (("-u", to_update), ("-i", to_install)):
+                if not modules:
+                    continue
+                if self.local.copy_purpose:
+                    self.prepare_credentials_before_registry(restored_copy=True)
+                self.run_command(" ".join([*cmd_parts, flag, ",".join(modules)]))
         except subprocess.CalledProcessError as update_error:
             raise OdooRestorerError(f"Failed to install/update addons: {update_error}") from update_error
         finally:
@@ -3475,9 +3472,12 @@ with registry.cursor() as cr:
         if self.local.openupgrade_enabled:
             self.run_prepared_openupgrade(restored_copy=True, do_sanitize=do_sanitize)
 
+        skip_update = self.local.openupgrade_enabled and self.local.openupgrade_skip_update_addons
+        if not skip_update:
+            self.update_addons(reason="restore upgrade")
         self.install_addons(reason="restore install")
 
-        if self.local.openupgrade_enabled and self.local.openupgrade_skip_update_addons:
+        if skip_update:
             _logger.info("OpenUpgrade enabled; skipping update_addons per OPENUPGRADE_SKIP_UPDATE_ADDONS.")
             if self._should_refresh_website_after_openupgrade():
                 self._reset_website_snippets_inheritance()
@@ -3485,8 +3485,6 @@ with registry.cursor() as cr:
                     explicit_modules=["website"],
                     reason="OpenUpgrade 19 website refresh",
                 )
-        else:
-            self.update_addons(reason="restore upgrade")
         self.connect_to_db()
         self.reconcile_missing_manifest_install_queue()
         self.assert_install_queue_is_resolvable()

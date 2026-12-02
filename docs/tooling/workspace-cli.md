@@ -1248,11 +1248,11 @@ Notes
   values and updates modules; it does not activate integrations or complete ORM
   bookkeeping. Use `--post-deploy-maintenance` for that complete operation.
 - Addon maintenance starts Odoo only when the computed install or update list
-  contains work. In the legacy install-before-update path, already installed
-  addons skip the install pass without loading a registry; the subsequent
-  upgrade still runs. This lets upgrade migrations repair tenant state before
-  ordinary registry guards run, while preserving the guards and completion
-  evidence requirements.
+  contains work. A restored database and ordinary post-deploy maintenance
+  update installed addons before installing unrelated new addons. This lets
+  versioned migrations replace stored views that still reference removed
+  fields before a new addon validates an inherited view. The pre-registry
+  credential guard and completion readbacks apply to the module work.
 - `ODOO_RESTORE_KEPT_INTEGRATIONS` (comma-separated) names integrations whose
   restored settings stay, using the integration names of Launchplane's
   read-back: `shopify`, `printnode`, `fishbowl`, `repairshopr`, `cm_data`,
