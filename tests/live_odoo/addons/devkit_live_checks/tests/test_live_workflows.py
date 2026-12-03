@@ -1016,7 +1016,7 @@ os.execv('/bin/bash', ['bash', '-c', command])
             with patch.object(runner, "update_addons", side_effect=update_with_cron_data):
                 self.credential_boundary_check(runner, restore=True)
 
-        def omit_final_sanitize(runner: workflows.OdooDataWorkflowRunner) -> Any:
+        def omit_followup_sanitize(runner: workflows.OdooDataWorkflowRunner) -> Any:
             prepare = runner.prepare_credentials_before_registry
             calls = 0
 
@@ -1029,7 +1029,7 @@ os.execv('/bin/bash', ['bash', '-c', command])
 
             return patch.object(runner, "prepare_credentials_before_registry", side_effect=boundary)
 
-        self.guarded(check, omit_final_sanitize, fault_message="Unstripped credential reached a blocked outbound sink")
+        self.guarded(check, omit_followup_sanitize, fault_message="Unstripped credential reached a blocked outbound sink")
 
     def test_failed_and_rolled_back_boundary_commit_starts_no_odoo_hook(self) -> None:
         for mode in ("failed", "rolled_back", "production_rolled_back"):

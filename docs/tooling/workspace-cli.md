@@ -1251,8 +1251,9 @@ Notes
   contains work. A restored database and ordinary post-deploy maintenance
   update installed addons before installing unrelated new addons. This lets
   versioned migrations replace stored views that still reference removed
-  fields before a new addon validates an inherited view. The pre-registry
-  credential guard and completion readbacks apply to the module work.
+  fields before a new addon validates an inherited view. Restores reassert
+  credential and cron sanitization between the update and install, and after
+  module work before settings hooks. The existing completion readbacks apply.
 - `ODOO_RESTORE_KEPT_INTEGRATIONS` (comma-separated) names integrations whose
   restored settings stay, using the integration names of Launchplane's
   read-back: `shopify`, `printnode`, `fishbowl`, `repairshopr`, `cm_data`,

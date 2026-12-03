@@ -3478,6 +3478,7 @@ with registry.cursor() as cr:
         skip_update = self.local.openupgrade_enabled and self.local.openupgrade_skip_update_addons
         if not skip_update:
             self.update_addons(reason="restore upgrade")
+            self.prepare_credentials_before_registry(restored_copy=True, do_sanitize=do_sanitize)
         self.install_addons(reason="restore install")
 
         if skip_update:
