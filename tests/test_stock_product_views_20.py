@@ -140,6 +140,27 @@ class StockProductViewTests(CoreReferenceFixture):
                     self.connection.execute("ROLLBACK TO variant")
                     self.connection.execute("RELEASE variant")
 
+    def test_native_stock_delivery_parent_move_preserves_legacy_view_and_rejects_other_parents(self) -> None:
+        target = self.native_files["stock_delivery"]
+        document = ElementTree.parse(target)
+        parent = document.find(".//field[@name='inherit_id']")
+        assert parent is not None
+        parent.set("ref", "custom.changed_parent")
+        document.write(target)
+        self.assert_refuses_without_effects()
+
+        parent.set("ref", "product.product_template_only_form_view")
+        document.write(target)
+        before = self.snapshot()
+        self.apply()
+        after = self.snapshot()
+        self.assertEqual(after["ir_ui_view"], before["ir_ui_view"])
+        self.assertEqual(after["retained_view_links"], before["retained_view_links"])
+        for view in bridge.STOCK_VIEWS:
+            self.assertEqual(bridge._reference(self.cursor, view.module, view.target).record_id, self.views[view.module])
+        self.apply()
+        self.assertEqual(self.snapshot(), after)
+
     def test_optional_stock_account_and_delivery_do_not_require_uninstalled_modules(self) -> None:
         for module in ("stock_account", "stock_delivery"):
             self.connection.execute("DELETE FROM retained_view_links WHERE view_id=?", (self.views[module],))
