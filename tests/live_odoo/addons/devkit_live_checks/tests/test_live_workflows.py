@@ -1007,13 +1007,13 @@ os.execv('/bin/bash', ['bash', '-c', command])
 
     def test_module_crons_are_disabled_before_followup_registry_hooks(self) -> None:
         def check(runner: workflows.OdooDataWorkflowRunner) -> None:
-            def reactivate_crons_after(module_work: Callable[..., None], **kwargs: Any) -> None:
+            def reactivate_scheduled_jobs_after(module_work: Callable[..., None], **kwargs: Any) -> None:
                 module_work(**kwargs)
                 query(runner.local.db_name, "UPDATE ir_cron SET active=true")
 
             with (
-                patch.object(runner, "update_addons", side_effect=partial(reactivate_crons_after, runner.update_addons)),
-                patch.object(runner, "install_addons", side_effect=partial(reactivate_crons_after, runner.install_addons)),
+                patch.object(runner, "update_addons", side_effect=partial(reactivate_scheduled_jobs_after, runner.update_addons)),
+                patch.object(runner, "install_addons", side_effect=partial(reactivate_scheduled_jobs_after, runner.install_addons)),
             ):
                 self.credential_boundary_check(runner, restore=True)
 
@@ -1030,11 +1030,11 @@ os.execv('/bin/bash', ['bash', '-c', command])
 
             return patch.object(runner, "prepare_credentials_before_registry", side_effect=boundary)
 
-        for phase, boundary_number in (("module update", 2), ("new addon install", 3)):
+        for phase, omitted_boundary in (("module update", 2), ("new addon install", 3)):
             with self.subTest(phase=phase):
                 self.guarded(
                     check,
-                    partial(omit_followup_sanitize, boundary_number=boundary_number),
+                    partial(omit_followup_sanitize, boundary_number=omitted_boundary),
                     fault_message="Unstripped credential reached a blocked outbound sink",
                 )
 
