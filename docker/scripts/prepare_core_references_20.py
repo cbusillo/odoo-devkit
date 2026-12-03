@@ -342,13 +342,16 @@ def _stock_product_view_plan(cr: Any) -> dict[tuple[str, str], Reference]:
             raise RuntimeError("Native Stock data still declares a retired view identity")
         native = _hr_native_fields(STOCK_PRODUCT_DATA_FILES[view.module], view.target, "ir.ui.view")
         parent_name = "product.product_template_form_view" if view.module == "stock" else "stock.product_template_form_view_stock"
+        native_parents = [{"name": "inherit_id", "ref": parent_name}]
+        if view.module == "stock_delivery":
+            native_parents.append({"name": "inherit_id", "ref": "product.product_template_only_form_view"})
         if (
             set(native) != {"name", "model", "inherit_id", "arch"}
             or native["name"].attrib != {"name": "name"}
             or native["name"].text != fields["name"].text
             or native["model"].attrib != {"name": "model"}
             or native["model"].text != fields["model"].text
-            or native["inherit_id"].attrib != {"name": "inherit_id", "ref": parent_name}
+            or native["inherit_id"].attrib not in native_parents
             or native["arch"].attrib != {"name": "arch", "type": "xml"}
             or not len(native["arch"])
         ):

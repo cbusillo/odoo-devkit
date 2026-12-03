@@ -969,8 +969,8 @@ Notes
   rotation. Ordinary native END cleanup removes the old aliases while the
   loaded new aliases retain the same records. Same-record preparation reentry
   adds nothing. An installed Stock Delivery contribution keeps its existing
-  alias and is qualified as the finite unchanged child, without staging,
-  deactivation or another binding. Custom or unknown source/history,
+  alias. The bridge qualifies its stored child before native XML loads it
+  on the Stock product form or the current product-only form. Custom or unknown source/history,
   translations, extra owners or descendants, restrictions and conflicting or
   protected targets refuse. Native loader/data/UI proof remains with the
   migration owner's existing affected-input batch.
