@@ -140,15 +140,11 @@ class StockProductViewTests(CoreReferenceFixture):
                     self.connection.execute("ROLLBACK TO variant")
                     self.connection.execute("RELEASE variant")
 
-    def test_native_stock_delivery_parent_move_preserves_legacy_view_and_rejects_other_parents(self) -> None:
+    def test_native_stock_delivery_parent_move_preserves_legacy_view(self) -> None:
         target = self.native_files["stock_delivery"]
         document = ElementTree.parse(target)
         parent = document.find(".//field[@name='inherit_id']")
         assert parent is not None
-        parent.set("ref", "custom.changed_parent")
-        document.write(target)
-        self.assert_refuses_without_effects()
-
         parent.set("ref", "product.product_template_only_form_view")
         document.write(target)
         before = self.snapshot()
@@ -229,15 +225,19 @@ class StockProductViewTests(CoreReferenceFixture):
     def test_native_definition_parent_change_and_missing_routes_action_refuse(self) -> None:
         with patch_attr(bridge, "STOCK_PRODUCT_DATA_FILES", self.native_files | {"stock_account": self.native_files["stock"]}):
             self.assert_refuses_without_effects()
-        target = self.native_files["stock_account"]
-        original = target.read_bytes()
-        document = ElementTree.parse(target)
-        parent = document.find(".//record[@id='product_template_form_view_stock_account']/field[@name='inherit_id']")
-        assert parent is not None
-        parent.set("ref", "custom.changed_parent")
-        document.write(target)
-        self.assert_refuses_without_effects()
-        target.write_bytes(original)
+        for module in ("stock_account", "stock_delivery"):
+            with self.subTest(module=module):
+                target = self.native_files[module]
+                original = target.read_bytes()
+                document = ElementTree.parse(target)
+                parent = document.find(".//field[@name='inherit_id']")
+                assert parent is not None
+                parent.set("ref", "custom.changed_parent")
+                document.write(target)
+                try:
+                    self.assert_refuses_without_effects()
+                finally:
+                    target.write_bytes(original)
         self.connection.execute("DELETE FROM ir_act_server WHERE id=?", (self.action,))
         self.assert_refuses_without_effects()
 
