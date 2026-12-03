@@ -14,6 +14,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -1006,30 +1007,36 @@ os.execv('/bin/bash', ['bash', '-c', command])
 
     def test_module_crons_are_disabled_before_followup_registry_hooks(self) -> None:
         def check(runner: workflows.OdooDataWorkflowRunner) -> None:
-            update = runner.update_addons
-
-            def update_with_cron_data(**kwargs: Any) -> None:
-                update(**kwargs)
-                # Representative module data committed by the update process.
+            def reactivate_crons_after(module_work: Callable[..., None], **kwargs: Any) -> None:
+                module_work(**kwargs)
                 query(runner.local.db_name, "UPDATE ir_cron SET active=true")
 
-            with patch.object(runner, "update_addons", side_effect=update_with_cron_data):
+            with (
+                patch.object(runner, "update_addons", side_effect=partial(reactivate_crons_after, runner.update_addons)),
+                patch.object(runner, "install_addons", side_effect=partial(reactivate_crons_after, runner.install_addons)),
+            ):
                 self.credential_boundary_check(runner, restore=True)
 
-        def omit_followup_sanitize(runner: workflows.OdooDataWorkflowRunner) -> Any:
+        def omit_followup_sanitize(runner: workflows.OdooDataWorkflowRunner, *, boundary_number: int) -> Any:
             prepare = runner.prepare_credentials_before_registry
             calls = 0
 
             def boundary(**kwargs: Any) -> None:
                 nonlocal calls
                 calls += 1
-                if calls == 2:
+                if calls == boundary_number:
                     kwargs["do_sanitize"] = False
                 prepare(**kwargs)
 
             return patch.object(runner, "prepare_credentials_before_registry", side_effect=boundary)
 
-        self.guarded(check, omit_followup_sanitize, fault_message="Unstripped credential reached a blocked outbound sink")
+        for phase, boundary_number in (("module update", 2), ("new addon install", 3)):
+            with self.subTest(phase=phase):
+                self.guarded(
+                    check,
+                    partial(omit_followup_sanitize, boundary_number=boundary_number),
+                    fault_message="Unstripped credential reached a blocked outbound sink",
+                )
 
     def test_failed_and_rolled_back_boundary_commit_starts_no_odoo_hook(self) -> None:
         for mode in ("failed", "rolled_back", "production_rolled_back"):
