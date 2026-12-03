@@ -2649,9 +2649,9 @@ with registry.cursor() as cr:
             self.run_prepared_openupgrade()
             self.assert_major_upgrade_complete()
             self.set_major_upgrade_pending(pending=False)
-        self.install_addons(reason="post-deploy install")
         if not crossing:
             self.update_addons(reason="post-deploy upgrade")
+        self.install_addons(reason="post-deploy install")
         self.connect_to_db()
         self.reconcile_missing_manifest_install_queue()
         self.assert_install_queue_is_resolvable()
@@ -3475,9 +3475,13 @@ with registry.cursor() as cr:
         if self.local.openupgrade_enabled:
             self.run_prepared_openupgrade(restored_copy=True, do_sanitize=do_sanitize)
 
+        skip_update = self.local.openupgrade_enabled and self.local.openupgrade_skip_update_addons
+        if not skip_update:
+            self.update_addons(reason="restore upgrade")
+            self.prepare_credentials_before_registry(restored_copy=True, do_sanitize=do_sanitize)
         self.install_addons(reason="restore install")
 
-        if self.local.openupgrade_enabled and self.local.openupgrade_skip_update_addons:
+        if skip_update:
             _logger.info("OpenUpgrade enabled; skipping update_addons per OPENUPGRADE_SKIP_UPDATE_ADDONS.")
             if self._should_refresh_website_after_openupgrade():
                 self._reset_website_snippets_inheritance()
@@ -3485,8 +3489,6 @@ with registry.cursor() as cr:
                     explicit_modules=["website"],
                     reason="OpenUpgrade 19 website refresh",
                 )
-        else:
-            self.update_addons(reason="restore upgrade")
         self.connect_to_db()
         self.reconcile_missing_manifest_install_queue()
         self.assert_install_queue_is_resolvable()

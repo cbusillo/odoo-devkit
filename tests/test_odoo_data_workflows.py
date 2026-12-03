@@ -697,7 +697,7 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
                     )
                 events.clear()
                 runner.run_post_deploy_maintenance()
-                self.assertEqual(events, ["prepare_credentials_before_registry", "install_addons", "update_addons"])
+                self.assertEqual(events, ["prepare_credentials_before_registry", "update_addons", "install_addons"])
                 conversion.assert_called_once()
             runner._reset_db_connection()
 
@@ -936,8 +936,8 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
             calls,
             [
                 "credential_boundary",
-                "install_addons",
                 "update_addons",
+                "install_addons",
                 "connect_to_db",
                 "reconcile_missing_manifest_install_queue",
                 "assert_install_queue_is_resolvable",
@@ -1562,6 +1562,23 @@ class DataWorkflowGuardTests(unittest.TestCase):
 
         drop_database.assert_not_called()
         runner.assert_core_schema_healthy.assert_called_once_with()
+
+    def test_restored_copy_updates_old_views_before_other_addons_install(self) -> None:
+        runner, _drop_database = self._restore_runner()
+        stale_views = {"sale.order"}
+
+        def migrate_installed_addons(**_arguments: Any) -> None:
+            stale_views.clear()
+
+        def install_inheriting_addons(**_arguments: Any) -> None:
+            self.assertNotIn("sale.order", stale_views)
+
+        runner.update_addons.side_effect = migrate_installed_addons
+        runner.install_addons.side_effect = install_inheriting_addons
+        runner.prepare_restored_modules(do_sanitize=True)
+
+        runner.update_addons.assert_called_once()
+        runner.install_addons.assert_called_once()
 
     def test_offline_restored_modules_finish_the_website_and_pending_install_queue(self) -> None:
         runner, _drop_database = self._restore_runner(OPENUPGRADE_ENABLED=True, OPENUPGRADE_TARGET_VERSION="19.0")
