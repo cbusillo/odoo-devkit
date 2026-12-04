@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .base_python import DEFAULT_ODOO_PLATFORM
+from .build_ide import prepare_build_ide
 from .dependency_workspace import inspect_dependency_workspace, normalize_dependency_workspace, prepare_dependency_workspace
 from .manifest import WorkspaceManifest, load_workspace_manifest
 from .pycharm_sources import INSPECTION_PROFILE, prepare_odoo_sources
@@ -55,13 +56,12 @@ def build_parser() -> argparse.ArgumentParser:
     source_parser.set_defaults(handler=_handle_workspace_check_source)
 
     ide_parser = _add_manifest_argument(
-        workspace_subparsers.add_parser(
-            "prepare-ide", help="Attach pinned Odoo, shared-addon and runtime sources to the exact tenant PyCharm project"
-        )
+        workspace_subparsers.add_parser("prepare-ide", help="Attach pinned Odoo sources to the exact PyCharm project")
     )
-    ide_parser.add_argument("--odoo-source", type=Path, required=True, help="Existing clean Odoo community Git checkout")
-    ide_parser.add_argument("--odoo-commit", required=True, help="Expected full source commit SHA")
-    ide_parser.add_argument("--odoo-series", required=True, help="Expected Odoo series, for example 19.0")
+    ide_parser.set_defaults(manifest=None)
+    ide_parser.add_argument("--odoo-source", type=Path, help="Existing clean Odoo community Git checkout")
+    ide_parser.add_argument("--odoo-commit", help="Expected full source commit SHA")
+    ide_parser.add_argument("--odoo-series", help="Expected Odoo series, for example 19.0")
     ide_parser.add_argument(
         "--ide-path-variables",
         type=Path,
@@ -305,19 +305,36 @@ def _handle_workspace_check_source(arguments: argparse.Namespace) -> None:
 
 def _handle_workspace_prepare_ide(arguments: argparse.Namespace) -> None:
     try:
-        summary = prepare_odoo_sources(
-            manifest=_load_manifest(arguments.manifest, related_repo_root=getattr(arguments, "related_repo_root", None)),
-            source_path=arguments.odoo_source,
-            expected_commit=arguments.odoo_commit,
-            expected_series=arguments.odoo_series,
-            path_variables_file=arguments.ide_path_variables,
-            shared_addons_source=arguments.shared_addons_source,
-            runtime_source=arguments.runtime_source,
-            shared_profile=_discover_repo_root() / INSPECTION_PROFILE,
-        )
-    except (ValueError, OSError) as error:
+        summary = _prepare_ide(arguments)
+    except (KeyError, ValueError, OSError) as error:
         raise SystemExit(str(error)) from error
     print(json.dumps(summary, indent=2, sort_keys=True))
+
+
+def _prepare_ide(arguments: argparse.Namespace) -> dict[str, object]:
+    manifest = arguments.manifest or Path("workspace.toml")
+    explicit_sources = arguments.odoo_source, arguments.odoo_commit, arguments.odoo_series
+    if (
+        arguments.manifest is None
+        and not manifest.exists()
+        and not any(explicit_sources)
+        and not any(
+            (arguments.related_repo_root, arguments.shared_addons_source, arguments.runtime_source, arguments.ide_path_variables)
+        )
+    ):
+        return prepare_build_ide(Path.cwd().resolve())
+    if not all(explicit_sources):
+        raise ValueError("Tenant IDE preparation requires --odoo-source, --odoo-commit and --odoo-series")
+    return prepare_odoo_sources(
+        manifest=_load_manifest(manifest, related_repo_root=arguments.related_repo_root),
+        source_path=arguments.odoo_source,
+        expected_commit=arguments.odoo_commit,
+        expected_series=arguments.odoo_series,
+        path_variables_file=arguments.ide_path_variables,
+        shared_addons_source=arguments.shared_addons_source,
+        runtime_source=arguments.runtime_source,
+        shared_profile=_discover_repo_root() / INSPECTION_PROFILE,
+    )
 
 
 def _handle_workspace_status(arguments: argparse.Namespace) -> None:

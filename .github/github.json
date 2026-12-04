@@ -44,20 +44,7 @@
     "inspection": {
       "ide": "PyCharm",
       "scopePreference": "changed_files",
-      "prepare": {
-        "python": {
-          "version": "3.13",
-          "moduleName": "odoo-devkit",
-          "testRoots": [
-            "tests"
-          ],
-          "sync": true,
-          "requiredGeneratedState": [
-            ".venv",
-            ".idea"
-          ]
-        }
-      }
+      "prepare": "uv run --locked --python 3.13 platform workspace prepare-ide"
     },
     "docsRequiredWhen": [
       "behavior changes",
