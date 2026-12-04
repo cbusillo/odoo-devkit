@@ -47,9 +47,9 @@ def _live_check_sources(project: Path, cache: Path) -> BuildSources:
     if not IMMUTABLE_IMAGE.fullmatch(image) or not SOURCE_REVISION.fullmatch(shared_ref):
         raise ValueError("Devkit live checks require an immutable image and a full shared-addons Git revision")
     manifest = json.loads(_docker("buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}").stdout)
-    annotations = manifest.get("annotations", {})
-    revision = annotations.get("io.github.cbusillo.odoo-source-revision", "")
-    if annotations.get("io.github.cbusillo.odoo-series") != series or not SOURCE_REVISION.fullmatch(revision):
+    image_annotations = manifest.get("annotations", {})
+    revision = image_annotations.get("io.github.cbusillo.odoo-source-revision", "")
+    if image_annotations.get("io.github.cbusillo.odoo-series") != series or not SOURCE_REVISION.fullmatch(revision):
         raise ValueError(f"Devkit live-check image does not declare its pinned Odoo {series} source: {image}")
     shared_context = f"https://github.com/{inputs['shared_repository']}.git#{shared_ref}"
     if not GIT_CONTEXT.fullmatch(shared_context):
@@ -71,7 +71,7 @@ def _has_live_check_sources(root: Path) -> bool:
 def _docker_build_sources(project: Path, cache: Path) -> BuildSources:
     dockerfile = (project / "Dockerfile").read_text(encoding="utf-8")
     global_arguments = re.split(r"(?im)^FROM\s", dockerfile, maxsplit=1)[0]
-    arguments = dict(re.findall(r"(?m)^ARG (ODOO_SOURCE_\w+)=([^\s]+)$", global_arguments))
+    arguments = dict(re.findall(r"(?m)^ARG (ODOO_SOURCE_\w+)=(\S+)$", global_arguments))
     repository = arguments.get("ODOO_SOURCE_REPOSITORY", "")
     series = arguments.get("ODOO_SOURCE_REF", "")
     if not re.fullmatch(r"https://[^@?#\s]+\.git", repository) or not SOURCE_SERIES.fullmatch(series):

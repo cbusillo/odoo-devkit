@@ -188,7 +188,7 @@ class OdooSourcesTestCase(unittest.TestCase):
         self.assertFalse(self.prepare()["changed"])
         self.assertEqual(before, idea_files(self.project))
 
-    def test_manifestless_docker_preparation_exports_build_revision_and_attaches_sources(self) -> None:
+    def test_docker_preparation_without_manifest_uses_the_build_revision(self) -> None:
         self.manifest_path.unlink()
         scripts = self.project / "docker/scripts"
         scripts.mkdir(parents=True)
@@ -198,11 +198,13 @@ class OdooSourcesTestCase(unittest.TestCase):
         )
         addon_manifest = Path("addons/image_addon/__manifest__.py")
 
-        def build(*arguments: str) -> None:
-            self.assertIn(f"ODOO_SOURCE_REV={self.commit}", arguments)
-            self.assertEqual(Path(arguments[-1]), self.project)
-            output = next(argument.split("dest=", 1)[1] for argument in arguments if argument.startswith("type=local,dest="))
-            export = Path(output)
+        def build(*build_arguments: str) -> None:
+            self.assertIn(f"ODOO_SOURCE_REV={self.commit}", build_arguments)
+            self.assertEqual(Path(build_arguments[-1]), self.project)
+            output_dir = next(
+                argument.split("dest=", 1)[1] for argument in build_arguments if argument.startswith("type=local,dest=")
+            )
+            export = Path(output_dir)
             shutil.copytree(self.source, export / "core", ignore=shutil.ignore_patterns(".git"))
             (export / addon_manifest).parent.mkdir(parents=True)
             (export / addon_manifest).write_text("{}")
