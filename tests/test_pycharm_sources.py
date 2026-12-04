@@ -211,7 +211,7 @@ class OdooSourcesTestCase(unittest.TestCase):
 
         arguments = build_parser().parse_args(["workspace", "prepare-ide"])
         with (
-            mock.patch("odoo_devkit.cli.Path.cwd", return_value=self.project),
+            contextlib.chdir(self.project),
             mock.patch.object(build_ide, "_git", side_effect=[str(self.project), f"{self.commit}\trefs/heads/19.0"]) as git,
             mock.patch("odoo_devkit.image_addons._docker", side_effect=build),
             mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
