@@ -13,7 +13,7 @@ def observe_boundary(database: str, hook: str) -> None:
         cursor.execute("SELECT key,value FROM ir_config_parameter WHERE key IN ('printnode.api_key','web_map.token_map_box')")
         parameters = dict(cursor.fetchall())
         cursor.execute("SELECT count(*) FROM ir_cron WHERE active")
-        active_crons = cursor.fetchone()[0]
+        [(active_crons,)] = cursor.fetchall()
         cursor.execute("SELECT smtp_host FROM ir_mail_server WHERE active")
         mail_hosts = [row[0] for row in cursor.fetchall()]
         safe = (

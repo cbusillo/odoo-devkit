@@ -395,7 +395,10 @@ def _running_odoo_major() -> int | None:
     if not ODOO_RELEASE_FILE.is_file():
         return None
     spec = importlib.util.spec_from_file_location("_running_odoo_release", ODOO_RELEASE_FILE)
-    if spec is None or (loader := spec.loader) is None:
+    if spec is None:
+        return None
+    loader = spec.loader
+    if loader is None:
         return None
     release = importlib.util.module_from_spec(spec)
     loader.exec_module(release)
@@ -988,7 +991,7 @@ class OdooDataWorkflowRunner:
             if not table_present:
                 return True
             cursor.execute("SELECT COUNT(*) FROM ir_module_module")
-            count = cursor.fetchone()[0]
+            [(count,)] = cursor.fetchall()
             return count == 0
 
     def install_base_schema(self) -> None:
@@ -1496,7 +1499,7 @@ class OdooDataWorkflowRunner:
             # ir_module_module must exist and have rows
             try:
                 cursor.execute("SELECT COUNT(*) FROM ir_module_module")
-                mod_count = cursor.fetchone()[0]
+                [(mod_count,)] = cursor.fetchall()
             except psycopg2.Error as e:
                 raise OdooDatabaseUpdateError(f"Schema check failed: ir_module_module missing ({e})") from e
             if mod_count == 0:
@@ -1505,7 +1508,7 @@ class OdooDataWorkflowRunner:
             # Languages must exist
             try:
                 cursor.execute("SELECT COUNT(*) FROM res_lang")
-                lang_count = cursor.fetchone()[0]
+                [(lang_count,)] = cursor.fetchall()
             except psycopg2.Error as e:
                 raise OdooDatabaseUpdateError(f"Schema check failed: res_lang missing ({e})") from e
             if lang_count == 0:
@@ -1832,11 +1835,13 @@ class OdooDataWorkflowRunner:
         if len(paths) != 1:
             raise OdooDatabaseUpdateError("The read-only QA policy is missing or ambiguous.")
         spec = importlib.util.spec_from_file_location("copied_readonly_qa_policy", paths.pop())
-        if spec is None or (loader := spec.loader) is None:
-            raise OdooDatabaseUpdateError("The read-only QA policy cannot be loaded.")
-        policy = importlib.util.module_from_spec(spec)
-        loader.exec_module(policy)
-        return policy
+        if spec is not None:
+            loader = spec.loader
+            if loader is not None:
+                policy = importlib.util.module_from_spec(spec)
+                loader.exec_module(policy)
+                return policy
+        raise OdooDatabaseUpdateError("The read-only QA policy cannot be loaded.")
 
     @staticmethod
     def _readonly_qa_object(value: object) -> dict[str, Any]:

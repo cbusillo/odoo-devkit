@@ -81,7 +81,7 @@ class TestNativeWebsiteIndexing(HttpCase):
         receipt = apply()
         self.assertEqual(receipt["after_sha256"], plan["after_sha256"])
         self.env.cr.execute("SELECT custom_code_head FROM website WHERE id=%s", (website.id,))
-        protected = self.env.cr.fetchone()[0]
+        [(protected,)] = self.env.cr.fetchall()
         self.assertEqual(hashlib.sha256(protected.encode()).hexdigest(), receipt["after_sha256"])
         protected_page = page()
         self.assertEqual(managed_count(protected_page), 1)
