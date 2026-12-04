@@ -82,6 +82,7 @@ def materialize_image_addons(workspace: Path, source: ImageAddonSource) -> Path:
         f"FROM {image} AS base\nFROM scratch\nCOPY --from=base {IMAGE_ADDONS_PATH}/ /\n",
         _has_addon,
         build_options=("--platform", source.platform) if source.platform else (),
+        missing_sources=f"Image {image} contains no Odoo modules at {IMAGE_ADDONS_PATH}",
     )
 
 
@@ -92,9 +93,10 @@ def export_ide_sources(
     *,
     context: Path | None = None,
     build_options: tuple[str, ...] = (),
+    missing_sources: str = "BuildKit did not export the expected IDE sources",
 ) -> Path:
     if destination.is_symlink() or (destination.exists() and not valid(destination)):
-        raise ValueError(f"Invalid IDE source export at {destination}")
+        raise ValueError(f"Invalid IDE source export at {destination}; remove it and retry")
     if destination.is_dir():
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +116,7 @@ def export_ide_sources(
             str(context or root),
         )
         if not valid(output):
-            raise ValueError(f"BuildKit did not export the expected IDE sources for {destination.name}")
+            raise ValueError(missing_sources)
         try:
             output.rename(destination)
         except OSError:

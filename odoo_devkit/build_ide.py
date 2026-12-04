@@ -4,14 +4,11 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
-from .image_addons import IMAGE_ADDONS_PATH, IMMUTABLE_IMAGE, _docker, export_ide_sources
-from .manifest import RepoDefinition
-from .pycharm_sources import _git, _outside_project, _verify_clean_checkout, attach_build_sources
-from .workspace import _ensure_managed_repo_checkout
+from .image_addons import GIT_CONTEXT, IMAGE_ADDONS_PATH, IMMUTABLE_IMAGE, _docker, export_ide_sources
+from .pycharm_sources import _git, _outside_project, attach_build_sources
 
 LIVE_CHECK_INPUTS = Path("tests/live_odoo/inputs.json")
 SOURCE_REVISION = re.compile(r"[0-9a-f]{40}")
@@ -54,36 +51,21 @@ def _live_check_sources(project: Path, cache: Path) -> BuildSources:
     revision = annotations.get("io.github.cbusillo.odoo-source-revision", "")
     if annotations.get("io.github.cbusillo.odoo-series") != series or not SOURCE_REVISION.fullmatch(revision):
         raise ValueError(f"Devkit live-check image does not declare its pinned Odoo {series} source: {image}")
-    export = export_ide_sources(
-        cache / image.rsplit(":", 1)[1],
-        f"FROM {image} AS base\nFROM scratch\nCOPY --from=base /odoo/ /core/\nCOPY --from=base {IMAGE_ADDONS_PATH}/ /addons/\n",
-        _has_build_sources,
-        build_options=("--platform", "linux/amd64"),
-    )
-    shared_repository = inputs["shared_repository"]
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", shared_repository):
+    shared_context = f"https://github.com/{inputs['shared_repository']}.git#{shared_ref}"
+    if not GIT_CONTEXT.fullmatch(shared_context):
         raise ValueError("Devkit live checks require a GitHub shared-addons repository")
-    shared = _shared_addons(cache, shared_repository, shared_ref)
-    return BuildSources(export / "core", revision, series, (export / "addons", shared))
+    export = export_ide_sources(
+        cache / f"{image.rsplit(':', 1)[1]}-{shared_ref}",
+        f"FROM {image} AS base\nFROM scratch\nCOPY --from=base /odoo/ /core/\n"
+        f"COPY --from=base {IMAGE_ADDONS_PATH}/ /addons/\nCOPY --from=shared / /shared/\n",
+        _has_live_check_sources,
+        build_options=("--platform", "linux/amd64", "--build-context", f"shared={shared_context}"),
+    )
+    return BuildSources(export / "core", revision, series, (export / "addons", export / "shared"))
 
 
-def _shared_addons(cache: Path, repository: str, revision: str) -> Path:
-    destination = cache / f"shared-{revision}"
-    if not destination.exists() and not destination.is_symlink():
-        with tempfile.TemporaryDirectory(prefix="shared-", dir=cache) as temporary:
-            checkout = _ensure_managed_repo_checkout(
-                managed_checkout_path=Path(temporary) / "checkout",
-                repo_definition=RepoDefinition("shared", url=f"https://github.com/{repository}.git", ref=revision),
-            )
-            try:
-                checkout.rename(destination)
-            except OSError:
-                if not destination.is_dir():
-                    raise
-    if destination.is_symlink():
-        raise ValueError(f"Invalid shared-addons cache at {destination}")
-    _verify_clean_checkout(destination, revision, "shared addons")
-    return destination
+def _has_live_check_sources(root: Path) -> bool:
+    return _has_build_sources(root) and (root / "shared/launchplane_settings/__manifest__.py").is_file()
 
 
 def _docker_build_sources(project: Path, cache: Path) -> BuildSources:
@@ -99,9 +81,10 @@ def _docker_build_sources(project: Path, cache: Path) -> BuildSources:
     )
     if not SOURCE_REVISION.fullmatch(revision):
         raise ValueError("Docker build did not resolve a full Odoo source revision")
-    inputs = hashlib.sha256(dockerfile.encode())
-    for patch in sorted((project / "patches").glob("*.patch")):
-        inputs.update(hashlib.sha256(patch.name.encode() + b"\0" + patch.read_bytes()).digest())
+    inputs = hashlib.sha256((dockerfile + DOCKER_ODOO_EXPORT).encode())
+    for path in sorted((project / "patches").glob("*.patch")) + [project / ".dockerignore"]:
+        if path.is_file():
+            inputs.update(hashlib.sha256(path.name.encode() + b"\0" + path.read_bytes()).digest())
     export = export_ide_sources(
         cache / f"docker-{revision}-{inputs.hexdigest()}",
         dockerfile + "\n" + DOCKER_ODOO_EXPORT,

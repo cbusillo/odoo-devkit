@@ -166,7 +166,7 @@ the generated cockpit and run configurations; it does not change IDE roots.
 ### Shared repositories
 
 From the root of odoo-devkit or odoo-docker, run the command declared in
-`qualityGate.inspection.prepare.command` in `.github/github.json`. These
+`qualityGate.inspection.prepare` in `.github/github.json`. These
 checkouts get their sources directly from their build inputs.
 Devkit uses the immutable image and shared-addons revision from
 `tests/live_odoo/inputs.json`, which also feeds the live checks. Docker uses

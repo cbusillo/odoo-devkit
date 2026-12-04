@@ -1,35 +1,19 @@
 # Linked-worktree Python inspection
 
-The repository declares Python preparation in
-`.github/github.json` under `qualityGate.inspection.prepare.python`.
-Use the `jetbrains-inspection` skill's `agent-inspect` or `inspect-closeout`
-command with `--repo` naming the exact linked worktree. The helper performs
-preparation before opening the project; no manual SDK selection is required
-when the installed plugin supports Python SDK preparation.
+Run the command declared in `.github/github.json` under
+`qualityGate.inspection.prepare` from the exact checkout before opening it
+in PyCharm. It uses Python 3.13 and syncs the locked development environment.
+It also prepares ignored `.idea/modules.xml` and `.idea/odoo-devkit.iml` with
+the live-check image's Odoo sources, shared addons, and local runtime script
+root. The inspector selects the interpreter and supplies its own profile.
+Container-provided Python dependencies such as PostgreSQL's driver still live
+in the image.
 
-Preparation uses Python 3.13 and `uv sync --locked` in that worktree, then
-creates ignored `.idea/misc.xml`, `.idea/modules.xml`, and
-`.idea/odoo-devkit.iml`. The single root module includes `odoo_devkit/`,
-`docker/scripts/`, and `tests/`, with `tests/` marked as a test root. It uses
-that worktree's `.venv/bin/python`, without sibling projects or a
-primary-checkout SDK name. Shared inspection profiles remain tracked.
-After updating an existing checkout that tracked these files, run preparation
-there before opening it again; the old tracked project bindings are removed
-by the update. Preparation refuses an existing `.venv` built with another
-Python minor version, even one `requires-python` allows. If it reports
-`existing virtual environment uses Python 3.x, expected 3.13`, run
-`uv venv --clear --python 3.13` in that checkout, then run preparation again.
-The update also removes the sibling modules and sibling VCS mappings the old
-tracked files attached. To work on Launchplane, `odoo-docker`, or another
-sibling, open it as its own PyCharm project. Attaching it to this project does
-not persist: preparation rewrites the module files, and the attachment adds a
-mapping to the tracked `.idea/vcs.xml`.
-The repository also declares `qualityGate.inspection.prepare.command` for
-inspectors that run repository-provided preparation. This attaches the
-live-check image's Odoo sources, shared addons, and local runtime script root.
-Run the command from the exact checkout before opening it in the IDE. The
-inspector supplies its own profile. Container-provided Python dependencies
-such as PostgreSQL's driver still live in the image.
+The legacy native worker accepts the prepared interpreter with
+`--backend native` and takes dependency roots from explicit framework-root
+arguments. Use the roots reported by preparation when working with that
+worker. The catalog inspector is responsible for retaining the prepared
+project model in its private copy.
 The generated module does not exclude `tmp/`; keep scratch Python files out of
 whole-project evidence or select explicit files for a bounded assessment.
 
@@ -37,7 +21,7 @@ For a preparation/open-only check, use the skill's `open-worktree` command.
 Preparation must leave tracked files and the Git index unchanged. Do not copy
 IDE files from another checkout, commit generated interpreter bindings, or
 repair the global SDK table by hand. Existing ignored IDE state is local;
-preparation owns the generated interpreter and module files named above.
+preparation owns the generated module files named above.
 
 A successful setup is not a clean inspection result. Require current GREEN or
 RED evidence covering the requested files and verified helper-owned project
