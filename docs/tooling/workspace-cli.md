@@ -163,6 +163,47 @@ repository's configured inspection preparation command when its caller supplies
 the local devkit/source paths and pin. Normal workspace sync continues to own
 the generated cockpit and run configurations; it does not change IDE roots.
 
+### Addons from a Compose image build
+
+For a product that already builds with Compose, use the build's existing Git
+contexts and base image digest to attach the same addons to the workspace.
+Each repository entry names its Compose context and can select Odoo modules.
+Omit `modules` to attach the whole checkout.
+
+```toml
+[repos.shared_addons]
+name = "odoo-shared-addons"
+build_context = "shared"
+modules = ["authentik_sso", "authentik_sso_login"]
+
+[[repos.addons]]
+name = "extra"
+build_context = "extra"
+modules = ["example_module"]
+
+[ide.image_addons]
+compose_file = "deploy/odoo/compose.yaml"
+service = "odoo"
+base_stage = "production"
+```
+
+Each selected context must be an HTTPS Git URL ending in `#<full commit SHA>`
+in the service's `build.additional_contexts`. Remove older `url` and `ref`
+entries after setting `build_context`. Devkit rejects conflicting values and
+local path overrides. When switching a path-linked shared source, remove the
+old workspace symlink before syncing. Keep each optional module list aligned with the modules
+the selected image target copies. Missing modules fail before attachment.
+
+Set `base_stage` when the product uses a base with image-owned addons. The
+named stage must directly use a digest-pinned `FROM`. BuildKit copies the
+base's `/opt/launchplane/addons` into the workspace without running the image.
+This includes the selected OCA modules and any patches the base build applied.
+Compose and Buildx are required for these settings. This configuration adds
+the selected addon directories to the generated Odoo config and PyCharm
+metadata. Both `sync` and `prepare-ide` can materialize the sources. Omit
+`--shared-addons-source` when using a shared build context. The matching Odoo
+core checkout is still passed with `--odoo-source`.
+
 ## `workspace status`
 
 Purpose

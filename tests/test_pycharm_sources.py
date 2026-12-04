@@ -10,8 +10,10 @@ from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree
 
+from odoo_devkit import workspace
 from odoo_devkit.cli import build_parser
-from odoo_devkit.manifest import load_workspace_manifest
+from odoo_devkit.local_runtime import resolve_manifest_container_addons_paths, resolve_manifest_pycharm_addons_paths
+from odoo_devkit.manifest import RepoDefinition, load_workspace_manifest
 from odoo_devkit.pycharm_sources import INSPECTION_PROFILE, prepare_odoo_sources
 from tests.git_fixture import commit_fixture_repository, init_fixture_repository
 
@@ -71,6 +73,87 @@ class OdooSourcesTestCase(unittest.TestCase):
             expected_series=expected_series,
             path_variables_file=path_variables_file,
         )
+
+    def make_addon_repository(self) -> tuple[Path, str]:
+        upstream = self.root / "upstream"
+        init_fixture_repository(upstream)
+        for name in ("selected", "ignored"):
+            (upstream / name).mkdir()
+            (upstream / name / "__manifest__.py").write_text("{}\n")
+        self.git(upstream, "add", ".")
+        self.git(upstream, "commit", "-qm", "Add upstream addons")
+        return upstream, self.git(upstream, "rev-parse", "HEAD")
+
+    def test_build_context_attaches_only_selected_modules_to_workspace_and_ide(self) -> None:
+        addons, commit = self.make_addon_repository()
+        url = "https://github.com/example/addons.git"
+        self.manifest_path.write_text(
+            self.manifest_path.read_text()
+            + '\n[ide.image_addons]\ncompose_file = "compose.yaml"\nservice = "odoo"\n'
+            + '\n[[repos.addons]]\nname = "extra"\nbuild_context = "extra"\nmodules = ["selected"]\n'
+        )
+        real_git = workspace._run_git_command
+
+        def use_local_upstream(path: Path | None, *arguments: str) -> None:
+            if arguments[0] == "clone":
+                destination = arguments[-1]
+                real_git(path, *arguments[:-2], str(addons), destination)
+                real_git(Path(destination), "remote", "set-url", "origin", url)
+            elif arguments[0] == "fetch":
+                real_git(path, *arguments[:-2], str(addons), commit)
+            else:
+                real_git(path, *arguments)
+
+        build = {"additional_contexts": {"extra": f"{url}#{commit}"}}
+        with (
+            mock.patch("odoo_devkit.manifest.read_compose_build", return_value=build),
+            mock.patch.object(workspace, "_run_git_command", side_effect=use_local_upstream),
+            mock.patch.dict("os.environ", {"ODOO_WORKSPACE_ROOT": str(self.root / "workspaces")}),
+        ):
+            manifest = load_workspace_manifest(self.manifest_path)
+            result = workspace.sync_workspace(manifest=manifest, devkit_repo_path=SHARED_PROFILE.parent.parent.parent)
+            checkout = result.workspace_path / "sources/addons-extra"
+            self.assertEqual(self.git(checkout, "rev-parse", "HEAD"), commit)
+            self.assertTrue((checkout / "selected" / "__manifest__.py").is_file())
+            self.assertFalse((checkout / "ignored").exists())
+            self.assertIn(f"addons_path = {checkout}", result.generated_odoo_conf_path.read_text())
+            self.assertEqual(resolve_manifest_container_addons_paths(manifest=manifest), ())
+            self.assertEqual(resolve_manifest_pycharm_addons_paths(manifest=manifest), (str(checkout),))
+            self.assertTrue(
+                workspace.workspace_status(manifest=manifest, devkit_repo_path=SHARED_PROFILE.parent.parent.parent)["current"]
+            )
+            prepared = self.prepare()
+            module_path = prepared["module_path"]
+            assert isinstance(module_path, str)
+            module = ElementTree.parse(module_path)
+            self.assertIn(checkout.as_uri(), [content.get("url") for content in module.findall("./component/content")])
+            self.assertFalse(self.prepare()["changed"])
+
+    def test_resetting_module_selection_restores_the_managed_checkout(self) -> None:
+        upstream, commit = self.make_addon_repository()
+        checkout = self.root / "shared"
+        self.git(self.root, "clone", str(upstream), str(checkout))
+        self.git(checkout, "sparse-checkout", "set", "--cone", "selected")
+        self.assertFalse((checkout / "ignored").exists())
+        repository = RepoDefinition(name="shared", url=str(upstream), ref=commit)
+        workspace._ensure_managed_repo_checkout(managed_checkout_path=checkout, repo_definition=repository)
+        self.assertTrue((checkout / "ignored" / "__manifest__.py").is_file())
+
+    def test_shared_addons_cannot_override_the_compose_commit(self) -> None:
+        self.manifest_path.write_text(
+            self.manifest_path.read_text()
+            + '\n[ide.image_addons]\ncompose_file = "compose.yaml"\nservice = "odoo"\n'
+            + '\n[repos.shared_addons]\nname = "shared"\nbuild_context = "shared"\n'
+            + f'ref = "{self.commit}"\n'
+        )
+        different_commit = ("1" if self.commit[0] == "0" else "0") + self.commit[1:]
+        build = {"additional_contexts": {"shared": f"https://github.com/example/addons.git#{different_commit}"}}
+        with (
+            mock.patch("odoo_devkit.manifest.read_compose_build", return_value=build),
+            self.assertRaisesRegex(ValueError, "disagrees with Compose build context"),
+        ):
+            self.prepare()
+        self.assertFalse((self.project / ".idea").exists())
 
     def test_cli_creates_exact_project_and_repeated_preparation_does_not_rewrite(self) -> None:
         arguments = build_parser().parse_args(

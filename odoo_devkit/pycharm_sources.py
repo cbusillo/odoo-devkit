@@ -10,8 +10,10 @@ from typing import NamedTuple, cast
 from xml.etree import ElementTree
 
 from .atomic_files import atomic_write_bytes
+from .image_addons import IMAGE_ADDONS_DIRECTORY
 from .manifest import RepoDefinition, WorkspaceManifest
 from .runtime_environment import sanitized_subprocess_environment
+from .workspace import materialize_ide_addons, resolve_workspace_path
 
 RUNTIME_SCRIPTS = Path("docker") / "scripts"
 INSPECTION_PROFILE = Path(".idea") / "inspectionProfiles" / "Project_Default.xml"
@@ -60,6 +62,15 @@ def prepare_odoo_sources(
             PinnedCheckout("runtime", runtime_source, manifest.runtime_repo, RUNTIME_SCRIPTS),
         ),
     )
+    if shared_addons_source is not None and manifest.shared_addons_repo and manifest.shared_addons_repo.build_context:
+        raise ValueError("Omit --shared-addons-source when the workspace selects its shared Compose build context")
+    workspace_path = resolve_workspace_path(manifest)
+    addon_roots = materialize_ide_addons(manifest, workspace_path)
+    pinned_roots.extend(
+        PinnedRoot(root.name, root, root, _repository_history(root))
+        for root in addon_roots
+        if root.parent != workspace_path / IMAGE_ADDONS_DIRECTORY
+    )
     path_variables = _read_path_variables(path_variables_file)
 
     idea_path = project_path / ".idea"
@@ -70,19 +81,29 @@ def prepare_odoo_sources(
     manager = module_root.find("./component[@name='NewModuleRootManager']")
     if manager is None:
         raise ValueError(f"Missing NewModuleRootManager in {module_path.name}")
+    replaced_shared_root = (
+        workspace_path / "sources/shared-addons"
+        if shared_addons_source is not None and shared_addons_source.resolve() != workspace_path / "sources/shared-addons"
+        else None
+    )
     attached_paths = set()
-    for content in manager.findall("content"):
+    original_contents = tuple(manager.findall("content"))
+    for content in original_contents:
         content_path = _idea_path(content.get("url", ""), project_path, _module_directory(module_path), path_variables).resolve()
+        if content_path == replaced_shared_root or _obsolete_managed_addon_root(content_path, workspace_path, addon_roots):
+            manager.remove(content)
+            continue
         attached_paths.add(content_path)
         if content_path != source_path and (content_path / "odoo" / "release.py").is_file():
             raise ValueError("A different Odoo source root is already attached; reconcile it in Project Structure first")
     _reject_other_pinned_checkouts(attached_paths - {project_path, source_path}, pinned_roots)
 
     writes: dict[Path, bytes] = {}
-    missing_roots = [root for root in (source_path, *(pinned.path for pinned in pinned_roots)) if root not in attached_paths]
+    dependency_roots = tuple(dict.fromkeys((*(pinned.path for pinned in pinned_roots), *addon_roots)))
+    missing_roots = [root for root in (source_path, *dependency_roots) if root not in attached_paths]
     for root in missing_roots:
         ElementTree.SubElement(manager, "content", {"url": _idea_url(root)})
-    if missing_roots:
+    if tuple(manager.findall("content")) != original_contents:
         writes[module_path] = _xml_bytes(module_root)
     if modules_root is not None:
         writes[modules_path] = _xml_bytes(modules_root)
@@ -111,10 +132,18 @@ def prepare_odoo_sources(
         "odoo_source_path": str(source_path),
         "odoo_commit": source_commit,
         "odoo_series": source_series,
-        "pinned_roots": [str(pinned.path) for pinned in pinned_roots],
+        "pinned_roots": [str(root) for root in dependency_roots],
         "changed": bool(writes),
         "written_paths": [str(path) for path in writes],
     }
+
+
+def _obsolete_managed_addon_root(path: Path, workspace_path: Path, addon_roots: tuple[Path, ...]) -> bool:
+    if path in addon_roots:
+        return False
+    return path.parent == workspace_path / IMAGE_ADDONS_DIRECTORY or (
+        path.parent == workspace_path / "sources" and path.name.startswith("addons-")
+    )
 
 
 def _outside_project(path: Path, project_path: Path, label: str) -> Path:
@@ -140,8 +169,27 @@ def _reject_other_pinned_checkouts(attached_paths: set[Path], pinned_roots: list
         attached_history = _repository_history(attached_path)
         attached_checkout = _checkout_root(attached_path)
         for pinned in pinned_roots:
-            if attached_history == pinned.history and attached_checkout != pinned.checkout:
+            if attached_checkout != pinned.checkout and _same_dependency_checkout(attached_checkout, attached_history, pinned):
                 raise ValueError(f"A different {pinned.label} checkout is already attached; reconcile it in Project Structure first")
+
+
+def _same_dependency_checkout(attached_checkout: Path | None, history: frozenset[str], pinned: PinnedRoot) -> bool:
+    if history and history == pinned.history:
+        return True
+    if attached_checkout is None:
+        return False
+    origin = _checkout_origin(attached_checkout)
+    return bool(origin) and origin == _checkout_origin(pinned.checkout)
+
+
+def _checkout_origin(path: Path) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(path), "remote", "get-url", "origin"],
+        capture_output=True,
+        text=True,
+        env=sanitized_subprocess_environment(),
+    )
+    return result.stdout.strip()
 
 
 def _repository_history(path: Path) -> frozenset[str]:
