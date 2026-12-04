@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .image_addons import image_addons_path, materialize_image_addons
 from .manifest import RepoDefinition, WorkspaceManifest
 from .pycharm import write_pycharm_support_files
 from .runtime import resolve_runtime_repo_path
@@ -70,6 +71,7 @@ def sync_workspace(*, manifest: WorkspaceManifest, devkit_repo_path: Path) -> Sy
         manifest=manifest,
         managed_checkout_path=sources_directory / "shared-addons",
     )
+    ide_addon_roots = materialize_ide_addons(manifest, workspace_path, shared_addons_repo_path)
     runtime_repo_path = _materialize_runtime_repo(
         manifest=manifest,
         managed_checkout_path=sources_directory / "runtime",
@@ -87,6 +89,7 @@ def sync_workspace(*, manifest: WorkspaceManifest, devkit_repo_path: Path) -> Sy
         materialized_sources.append(shared_addons_repo_path)
     if runtime_repo_path is not None:
         materialized_sources.append(runtime_repo_path)
+    materialized_sources.extend(path for path in ide_addon_roots if path != shared_addons_repo_path)
     sources = _workspace_sources(
         manifest=manifest,
         workspace_path=workspace_path,
@@ -417,6 +420,8 @@ def _workspace_source_statuses(
                 and actual_resolved_path == source.resolved_path.resolve(strict=False)
                 and source.resolved_path.exists()
             )
+        elif source.materialization == "image_directory":
+            materialization_current = workspace_entry_path.is_dir() and not workspace_entry_path.is_symlink()
         else:
             materialization_current = (
                 workspace_entry_path.exists()
@@ -616,6 +621,31 @@ def _workspace_sources(
                 workspace_path=workspace_path,
             )
         )
+    for repo in manifest.addon_repos:
+        sources.append(
+            _workspace_source_from_definition(
+                role=f"addons-{repo.name}",
+                workspace_relative_path=Path(f"sources/addons-{repo.name}"),
+                repo_definition=repo,
+                manifest=manifest,
+                workspace_path=workspace_path,
+            )
+        )
+    if manifest.addon_image:
+        relative_path = image_addons_path(manifest.addon_image)
+        sources.append(
+            WorkspaceSource(
+                role="image-addons",
+                name="image-addons",
+                workspace_relative_path=relative_path,
+                resolved_path=workspace_path / relative_path,
+                declared_path=None,
+                declared_url=manifest.addon_image,
+                declared_ref=manifest.addon_image.rsplit("@", 1)[1],
+                materialization="image_directory",
+                editable=False,
+            )
+        )
     return tuple(sources)
 
 
@@ -702,6 +732,25 @@ def _materialize_optional_repo(
     return _ensure_managed_repo_checkout(managed_checkout_path=managed_checkout_path, repo_definition=repo_definition)
 
 
+def materialize_ide_addons(
+    manifest: WorkspaceManifest, workspace_path: Path, shared_checkout: Path | None = None
+) -> tuple[Path, ...]:
+    roots = []
+    shared = manifest.shared_addons_repo
+    if shared and shared.build_context:
+        roots.append(
+            shared_checkout
+            or _ensure_managed_repo_checkout(managed_checkout_path=workspace_path / "sources/shared-addons", repo_definition=shared)
+        )
+    for repo in manifest.addon_repos:
+        roots.append(
+            _ensure_managed_repo_checkout(managed_checkout_path=workspace_path / f"sources/addons-{repo.name}", repo_definition=repo)
+        )
+    if manifest.addon_image:
+        roots.append(materialize_image_addons(workspace_path, manifest.addon_image))
+    return tuple(roots)
+
+
 def _materialize_runtime_repo(*, manifest: WorkspaceManifest, managed_checkout_path: Path) -> Path | None:
     runtime_repo_definition = manifest.runtime_repo
     if runtime_repo_definition is None:
@@ -718,7 +767,7 @@ def _ensure_managed_repo_checkout(*, managed_checkout_path: Path, repo_definitio
     declared_ref = repo_definition.ref
     assert declared_url is not None
     assert declared_ref is not None
-    if managed_checkout_path.exists() and not _git_is_work_tree(managed_checkout_path):
+    if managed_checkout_path.is_symlink() or (managed_checkout_path.exists() and not _git_is_work_tree(managed_checkout_path)):
         raise ValueError(f"Managed repo checkout path is not a git work tree: {managed_checkout_path}")
     if managed_checkout_path.exists():
         _assert_managed_repo_origin(managed_checkout_path, repo_definition=repo_definition)
@@ -726,13 +775,32 @@ def _ensure_managed_repo_checkout(*, managed_checkout_path: Path, repo_definitio
             raise ValueError(
                 f"Managed repo checkout is dirty: {managed_checkout_path}. Clean it or remove the workspace before syncing again."
             )
-        _run_git_command(managed_checkout_path, "fetch", "--tags", "--prune", "origin", declared_ref)
+        if repo_definition.build_context and _git_output(managed_checkout_path, "rev-parse", "HEAD") == declared_ref:
+            _select_addon_modules(managed_checkout_path, repo_definition)
+            return managed_checkout_path.resolve()
     else:
         managed_checkout_path.parent.mkdir(parents=True, exist_ok=True)
         _run_git_command(None, "clone", "--origin", "origin", declared_url, str(managed_checkout_path))
-        _run_git_command(managed_checkout_path, "fetch", "--tags", "--prune", "origin", declared_ref)
+    _run_git_command(managed_checkout_path, "fetch", "--tags", "--prune", "origin", declared_ref)
     _run_git_command(managed_checkout_path, "checkout", "--detach", "FETCH_HEAD")
+    if repo_definition.build_context:
+        _select_addon_modules(managed_checkout_path, repo_definition)
     return managed_checkout_path.resolve()
+
+
+def _select_addon_modules(checkout: Path, repo: RepoDefinition) -> None:
+    for module in repo.modules:
+        try:
+            _run_git_command(checkout, "cat-file", "-e", f"HEAD:{module}/__manifest__.py")
+        except ValueError as error:
+            raise ValueError(f"Pinned repository {repo.name} has no Odoo addon {module!r}") from error
+    if repo.modules:
+        _run_git_command(checkout, "sparse-checkout", "set", "--cone", "--", *repo.modules)
+        visible_modules = {manifest.parent.name for manifest in checkout.glob("*/__manifest__.py")}
+        if visible_modules != set(repo.modules):
+            raise ValueError(f"Unexpected addon selection in {checkout}; clean the managed checkout and run again")
+    elif (checkout / ".git" / "info" / "sparse-checkout").exists():
+        _run_git_command(checkout, "sparse-checkout", "disable")
 
 
 def _assert_managed_repo_origin(repo_path: Path, *, repo_definition: RepoDefinition) -> None:

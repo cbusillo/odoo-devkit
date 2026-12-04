@@ -43,6 +43,13 @@ Renovate opens a pull request for each alert it can fix.
   ranges together, then regenerate the lockfile. The tenant preset disables
   Renovate's independent updates to those ranges.
 
+For workspaces using Compose build contexts, keep the Git ref in Compose and
+the base image digest in the Dockerfile. Workspace entries refer to their
+existing names. When Renovate updates an upstream OCA pin in the base producer
+and then updates the product's base digest, the next workspace preparation
+reads the addons from that updated image. No workspace ref update is needed
+for a build-context source.
+
 ## Landing product pins
 
 Before marking a dependency update Ready, read the product's current release

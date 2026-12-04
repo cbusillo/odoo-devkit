@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from odoo_devkit.image_addons import GIT_CONTEXT, image_addons_path, read_base_image, read_compose_build
 from odoo_devkit.runtime_environment import ENVIRONMENT_VARIABLE_NAME_PATTERN, is_single_line_environment_value
 from odoo_devkit.toml_values import read_optional_string as _read_optional_string
 from odoo_devkit.toml_values import read_required_string as _read_required_string
@@ -20,6 +21,8 @@ class RepoDefinition:
     url: str | None = None
     ref: str | None = None
     repository: str | None = None
+    modules: tuple[str, ...] = ()
+    build_context: str | None = None
 
     def resolve_path(self, *, manifest_directory: Path) -> Path | None:
         if self.path is None:
@@ -100,6 +103,8 @@ class WorkspaceManifest:
     devkit_repo: RepoDefinition | None = None
     runtime_repo: RepoDefinition | None = None
     related_repo_root: Path | None = None
+    addon_repos: tuple[RepoDefinition, ...] = ()
+    addon_image: str | None = None
 
     @property
     def manifest_directory(self) -> Path:
@@ -122,6 +127,14 @@ def load_workspace_manifest(manifest_path: Path) -> WorkspaceManifest:
     repositories_table = _read_required_table(manifest_data, "repos")
     tenant_repo = _parse_repo_definition(repositories_table, "tenant")
     shared_addons_repo = _parse_optional_repo_definition(repositories_table, "shared_addons")
+    shared_addons_repo, addon_repos, addon_image = _load_addon_sources(
+        manifest_path.resolve().parent, ide_table, repositories_table, shared_addons_repo
+    )
+    addon_paths = tuple(f"sources/addons-{repo.name}" for repo in addon_repos)
+    if shared_addons_repo and shared_addons_repo.build_context:
+        addon_paths += ("sources/shared-addons",)
+    if addon_image:
+        addon_paths += (image_addons_path(addon_image).as_posix(),)
     devkit_repo = _parse_optional_repo_definition(repositories_table, "devkit")
     runtime_repo = _parse_optional_repo_definition(repositories_table, "runtime")
 
@@ -134,7 +147,7 @@ def load_workspace_manifest(manifest_path: Path) -> WorkspaceManifest:
         context=_read_required_string(runtime_table, "context"),
         instance=_read_required_string(runtime_table, "instance"),
         database=_read_required_string(runtime_table, "database"),
-        addons_paths=_read_string_tuple(runtime_table, "addons_paths"),
+        addons_paths=_append_addon_paths(_read_string_tuple(runtime_table, "addons_paths"), addon_paths),
         web_base_url=_read_optional_string(runtime_table, "web_base_url"),
     )
 
@@ -145,7 +158,7 @@ def load_workspace_manifest(manifest_path: Path) -> WorkspaceManifest:
     ide_definition = IdeDefinition(
         mode=_read_required_string(ide_table, "mode"),
         focus_paths=_read_string_tuple(ide_table, "focus_paths"),
-        attached_paths=_read_string_tuple(ide_table, "attached_paths"),
+        attached_paths=_append_addon_paths(_read_string_tuple(ide_table, "attached_paths"), addon_paths),
         run_configurations=run_configuration_definitions,
     )
     codex_definition = CodexDefinition(
@@ -175,6 +188,8 @@ def load_workspace_manifest(manifest_path: Path) -> WorkspaceManifest:
         shared_addons_repo=shared_addons_repo,
         devkit_repo=devkit_repo,
         runtime_repo=runtime_repo,
+        addon_repos=addon_repos,
+        addon_image=addon_image,
     )
 
 
@@ -209,13 +224,70 @@ def _repo_definition(repository_table: dict[str, object]) -> RepoDefinition:
     repository = _read_optional_nonempty_string(repository_table, "repository")
     if repository is not None and REPOSITORY_SLUG_PATTERN.fullmatch(repository) is None:
         raise ValueError(f"Expected repository to be an owner/name slug, got {repository!r}")
+    modules = _read_string_tuple(repository_table, "modules") if "modules" in repository_table else ()
+    if len(set(modules)) != len(modules) or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", module) for module in modules):
+        raise ValueError("Addon modules must be unique Odoo module names")
     return RepoDefinition(
         name=_read_required_string(repository_table, "name"),
         path=_read_optional_string(repository_table, "path"),
         url=_read_optional_string(repository_table, "url"),
         ref=_read_optional_string(repository_table, "ref"),
         repository=repository,
+        modules=modules,
+        build_context=_read_optional_nonempty_string(repository_table, "build_context"),
     )
+
+
+def _append_addon_paths(paths: tuple[str, ...], addon_paths: tuple[str, ...]) -> tuple[str, ...]:
+    return paths + tuple(path for path in addon_paths if path not in paths)
+
+
+def _load_addon_sources(
+    project: Path,
+    ide_table: dict[str, object],
+    repositories_table: dict[str, object],
+    shared_addons_repo: RepoDefinition | None,
+) -> tuple[RepoDefinition | None, tuple[RepoDefinition, ...], str | None]:
+    addon_entries = repositories_table.get("addons", [])
+    if not isinstance(addon_entries, list) or not all(isinstance(entry, dict) for entry in addon_entries):
+        raise ValueError("Expected [[repos.addons]] entries to be tables")
+    addon_repos = tuple(_repo_definition(entry) for entry in addon_entries)
+    addon_names = {repo.name for repo in addon_repos}
+    if len(addon_names) != len(addon_repos) or any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name) for name in addon_names):
+        raise ValueError("Extra addon repository names must be unique and use letters, digits, underscores or hyphens")
+    image_addons = _read_optional_table(ide_table, "image_addons")
+    addon_image = None
+    if image_addons:
+        build = read_compose_build(
+            project, _read_required_string(image_addons, "compose_file"), _read_required_string(image_addons, "service")
+        )
+        if shared_addons_repo:
+            shared_addons_repo = _resolve_addon_context(shared_addons_repo, build)
+        addon_repos = tuple(_resolve_addon_context(repo, build) for repo in addon_repos)
+        base_stage = _read_optional_nonempty_string(image_addons, "base_stage")
+        if base_stage is not None:
+            addon_image = read_base_image(project, build, base_stage)
+    if any(not repo.build_context or not repo.ref for repo in addon_repos) or (
+        shared_addons_repo and shared_addons_repo.build_context and not image_addons
+    ):
+        raise ValueError("Addon build contexts require [ide.image_addons] and an exact Git context in the Compose build")
+    if shared_addons_repo and shared_addons_repo.modules and not shared_addons_repo.build_context:
+        raise ValueError("Shared addon module selection requires a pinned Compose build_context")
+    return shared_addons_repo, addon_repos, addon_image
+
+
+def _resolve_addon_context(repo: RepoDefinition, build: dict[str, object]) -> RepoDefinition:
+    if repo.build_context is None:
+        return repo
+    contexts = build.get("additional_contexts", {})
+    value = contexts.get(repo.build_context, "") if isinstance(contexts, dict) else ""
+    match = GIT_CONTEXT.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise ValueError(f"Compose build context {repo.build_context!r} must be a Git HTTPS URL pinned to a full commit")
+    url, ref = match.groups()
+    if repo.path is not None or (repo.url and repo.url != url) or (repo.ref and repo.ref.lower() != ref.lower()):
+        raise ValueError(f"Repository {repo.name} disagrees with Compose build context {repo.build_context!r}; use the build pin")
+    return replace(repo, url=url, ref=ref.lower())
 
 
 def _parse_run_configuration_definition(entry: object) -> RunConfigurationDefinition:

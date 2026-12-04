@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree
 
+from odoo_devkit import workspace
 from odoo_devkit.cli import build_parser
 from odoo_devkit.manifest import load_workspace_manifest
 from odoo_devkit.pycharm_sources import INSPECTION_PROFILE, prepare_odoo_sources
@@ -71,6 +72,70 @@ class OdooSourcesTestCase(unittest.TestCase):
             expected_series=expected_series,
             path_variables_file=path_variables_file,
         )
+
+    def test_build_context_attaches_only_selected_modules_to_workspace_and_ide(self) -> None:
+        addons = self.root / "upstream"
+        init_fixture_repository(addons)
+        for name in ("selected", "ignored"):
+            (addons / name).mkdir()
+            (addons / name / "__manifest__.py").write_text("{}\n")
+        self.git(addons, "add", ".")
+        self.git(addons, "commit", "-qm", "Add upstream addons")
+        commit = self.git(addons, "rev-parse", "HEAD")
+        url = "https://github.com/example/addons.git"
+        self.manifest_path.write_text(
+            self.manifest_path.read_text()
+            + '\n[ide.image_addons]\ncompose_file = "compose.yaml"\nservice = "odoo"\n'
+            + '\n[[repos.addons]]\nname = "extra"\nbuild_context = "extra"\nmodules = ["selected"]\n'
+        )
+        real_git = workspace._run_git_command
+
+        def use_local_upstream(path: Path | None, *arguments: str) -> None:
+            if arguments[0] == "clone":
+                destination = arguments[-1]
+                real_git(path, *arguments[:-2], str(addons), destination)
+                real_git(Path(destination), "remote", "set-url", "origin", url)
+            elif arguments[0] == "fetch":
+                real_git(path, *arguments[:-2], str(addons), commit)
+            else:
+                real_git(path, *arguments)
+
+        build = {"additional_contexts": {"extra": f"{url}#{commit}"}}
+        with (
+            mock.patch("odoo_devkit.manifest.read_compose_build", return_value=build),
+            mock.patch.object(workspace, "_run_git_command", side_effect=use_local_upstream),
+            mock.patch.dict("os.environ", {"ODOO_WORKSPACE_ROOT": str(self.root / "workspaces")}),
+        ):
+            manifest = load_workspace_manifest(self.manifest_path)
+            result = workspace.sync_workspace(manifest=manifest, devkit_repo_path=SHARED_PROFILE.parent.parent.parent)
+            checkout = result.workspace_path / "sources/addons-extra"
+            self.assertEqual(self.git(checkout, "rev-parse", "HEAD"), commit)
+            self.assertTrue((checkout / "selected" / "__manifest__.py").is_file())
+            self.assertFalse((checkout / "ignored").exists())
+            self.assertIn(f"addons_path = {checkout}", result.generated_odoo_conf_path.read_text())
+            self.assertTrue(
+                workspace.workspace_status(manifest=manifest, devkit_repo_path=SHARED_PROFILE.parent.parent.parent)["current"]
+            )
+            prepared = self.prepare()
+            module = ElementTree.parse(Path(str(prepared["module_path"])))
+            self.assertIn(checkout.as_uri(), [content.get("url") for content in module.findall("./component/content")])
+            self.assertFalse(self.prepare()["changed"])
+
+    def test_shared_addons_cannot_override_the_compose_commit(self) -> None:
+        self.manifest_path.write_text(
+            self.manifest_path.read_text()
+            + '\n[ide.image_addons]\ncompose_file = "compose.yaml"\nservice = "odoo"\n'
+            + '\n[repos.shared_addons]\nname = "shared"\nbuild_context = "shared"\n'
+            + f'ref = "{self.commit}"\n'
+        )
+        different_commit = ("1" if self.commit[0] == "0" else "0") + self.commit[1:]
+        build = {"additional_contexts": {"shared": f"https://github.com/example/addons.git#{different_commit}"}}
+        with (
+            mock.patch("odoo_devkit.manifest.read_compose_build", return_value=build),
+            self.assertRaisesRegex(ValueError, "disagrees with Compose build context"),
+        ):
+            self.prepare()
+        self.assertFalse((self.project / ".idea").exists())
 
     def test_cli_creates_exact_project_and_repeated_preparation_does_not_rewrite(self) -> None:
         arguments = build_parser().parse_args(
