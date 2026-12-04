@@ -767,7 +767,9 @@ def _ensure_managed_repo_checkout(*, managed_checkout_path: Path, repo_definitio
     declared_ref = repo_definition.ref
     assert declared_url is not None
     assert declared_ref is not None
-    if managed_checkout_path.is_symlink() or (managed_checkout_path.exists() and not _git_is_work_tree(managed_checkout_path)):
+    if managed_checkout_path.is_symlink():
+        raise ValueError(f"Managed checkout path is a symlink: {managed_checkout_path}. Remove the link and sync again.")
+    if managed_checkout_path.exists() and not _git_is_work_tree(managed_checkout_path):
         raise ValueError(f"Managed repo checkout path is not a git work tree: {managed_checkout_path}")
     if managed_checkout_path.exists():
         _assert_managed_repo_origin(managed_checkout_path, repo_definition=repo_definition)

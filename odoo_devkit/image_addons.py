@@ -111,9 +111,12 @@ def _project_file(project: Path, name: str | Path) -> Path:
 
 
 def _docker(*arguments: str) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        ["docker", *arguments], capture_output=True, text=True, env=sanitized_subprocess_environment(), timeout=600
-    )
+    try:
+        result = subprocess.run(
+            ["docker", *arguments], capture_output=True, text=True, env=sanitized_subprocess_environment(), timeout=600
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"Docker {arguments[0]} timed out while resolving IDE addon sources") from error
     if result.returncode:
         raise ValueError(f"Docker {arguments[0]} could not resolve IDE addon sources: {result.stderr.strip()[-2000:]}")
     return result

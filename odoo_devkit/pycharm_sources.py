@@ -81,11 +81,16 @@ def prepare_odoo_sources(
     manager = module_root.find("./component[@name='NewModuleRootManager']")
     if manager is None:
         raise ValueError(f"Missing NewModuleRootManager in {module_path.name}")
+    replaced_shared_root = (
+        workspace_path / "sources/shared-addons"
+        if shared_addons_source is not None and shared_addons_source.resolve() != workspace_path / "sources/shared-addons"
+        else None
+    )
     attached_paths = set()
     original_contents = tuple(manager.findall("content"))
     for content in original_contents:
         content_path = _idea_path(content.get("url", ""), project_path, _module_directory(module_path), path_variables).resolve()
-        if _obsolete_managed_addon_root(content_path, workspace_path, addon_roots):
+        if content_path == replaced_shared_root or _obsolete_managed_addon_root(content_path, workspace_path, addon_roots):
             manager.remove(content)
             continue
         attached_paths.add(content_path)

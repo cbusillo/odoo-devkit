@@ -190,7 +190,8 @@ base_stage = "production"
 Each selected context must be an HTTPS Git URL ending in `#<full commit SHA>`
 in the service's `build.additional_contexts`. Remove older `url` and `ref`
 entries after setting `build_context`. Devkit rejects conflicting values and
-local path overrides. Keep each optional module list aligned with the modules
+local path overrides. When switching a path-linked shared source, remove the
+old workspace symlink before syncing. Keep each optional module list aligned with the modules
 the selected image target copies. Missing modules fail before attachment.
 
 Set `base_stage` when the product uses a base with image-owned addons. The
