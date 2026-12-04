@@ -76,6 +76,7 @@ class TestNativeWebsiteIndexing(HttpCase):
             ["domain", "custom_code_head", "google_analytics_key", "cookies_bar", "block_third_party_domains", "robots_txt"]
         )
         plan = plan_website_indexing(self.env, payload, instance="prod")
+        assert plan is not None
         self.assertEqual(website.read(list(before[0])), before)
         receipt = apply()
         self.assertEqual(receipt["after_sha256"], plan["after_sha256"])

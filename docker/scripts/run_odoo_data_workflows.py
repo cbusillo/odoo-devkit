@@ -395,10 +395,10 @@ def _running_odoo_major() -> int | None:
     if not ODOO_RELEASE_FILE.is_file():
         return None
     spec = importlib.util.spec_from_file_location("_running_odoo_release", ODOO_RELEASE_FILE)
-    if spec is None or spec.loader is None:
+    if spec is None or (loader := spec.loader) is None:
         return None
     release = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(release)
+    loader.exec_module(release)
     return int(release.version_info[0])
 
 
@@ -547,6 +547,8 @@ class UpstreamServerSettings(BaseSettings):
 
 
 class OdooDataWorkflowRunner:
+    release_declaration_file: Path = Path("/opt/launchplane/evidence/release-compatibility.json")
+
     def __init__(
         self,
         local: LocalServerSettings,
@@ -941,7 +943,7 @@ class OdooDataWorkflowRunner:
 
     def _reset_db_connection(self) -> None:
         database_connection = self.local.db_conn
-        if database_connection:
+        if database_connection is not None:
             with suppress(psycopg2.Error):
                 database_connection.close()
             self.local.db_conn = None
@@ -1708,7 +1710,7 @@ class OdooDataWorkflowRunner:
         if payload is None:
             return {}
 
-        def items(name: str) -> list[dict[str, object]]:
+        def items(payload: dict[str, object], name: str) -> list[dict[str, object]]:
             values = payload.get(name)
             if values is None:
                 return []
@@ -1739,7 +1741,7 @@ class OdooDataWorkflowRunner:
             return normalized
 
         parameters: dict[str, str | None] = {}
-        for item in items("config_parameters"):
+        for item in items(payload, "config_parameters"):
             key = str(item.get("key") or "").strip().lower()
             if not key:
                 raise OdooDatabaseUpdateError("Managed parameter override requires a key.")
@@ -1748,7 +1750,7 @@ class OdooDataWorkflowRunner:
         # Shopify's managed credentials live in ir_config_parameter. Its ORM adapter still
         # owns URLs/dispatcher state after startup; stage its credential values before hooks.
         shopify: dict[str, str] = {}
-        for item in items("addon_settings"):
+        for item in items(payload, "addon_settings"):
             addon = str(item.get("addon") or "").strip().lower()
             if addon not in {"shopify", "authentik", "authentik_sso"}:
                 # The installed settings consumer ignores these targets too. Do
@@ -1830,10 +1832,10 @@ class OdooDataWorkflowRunner:
         if len(paths) != 1:
             raise OdooDatabaseUpdateError("The read-only QA policy is missing or ambiguous.")
         spec = importlib.util.spec_from_file_location("copied_readonly_qa_policy", paths.pop())
-        if spec is None or spec.loader is None:
+        if spec is None or (loader := spec.loader) is None:
             raise OdooDatabaseUpdateError("The read-only QA policy cannot be loaded.")
         policy = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(policy)
+        loader.exec_module(policy)
         return policy
 
     @staticmethod
@@ -2516,11 +2518,11 @@ with registry.cursor() as cr:
         self.install_addons(reason="bootstrap install")
         self.update_addons(reason="bootstrap upgrade")
         self._reset_db_connection()
-        self.connect_to_db()
+        database_connection = self.connect_to_db()
 
         if do_sanitize:
             self.sanitize_database(block_smtp_fallback=False)
-            self.local.db_conn.commit()
+            database_connection.commit()
         else:
             _logger.info("Skipping sanitization per --no-sanitize flag.")
 
@@ -2684,9 +2686,7 @@ with registry.cursor() as cr:
             )
         try:
             payload = load_plan(plan_file)
-            declaration_file = getattr(
-                self, "release_declaration_file", Path("/opt/launchplane/evidence/release-compatibility.json")
-            )
+            declaration_file = self.release_declaration_file
             machine = os.uname().machine
             platform = "linux/" + {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(machine, machine)
             dependency_file = declaration_file.parent / "dependency-provenance.json"
