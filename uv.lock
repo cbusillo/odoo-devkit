@@ -191,9 +191,11 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "ruff" },
+]
+inspection = [
     { name = "lxml" },
     { name = "psycopg2-binary" },
-    { name = "ruff" },
     { name = "types-psycopg2" },
 ]
 
@@ -206,10 +208,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [
+dev = [{ name = "ruff", specifier = "==0.17.6" }]
+inspection = [
     { name = "lxml", specifier = ">=6.1.3" },
     { name = "psycopg2-binary", specifier = ">=2.9.10" },
-    { name = "ruff", specifier = "==0.17.6" },
     { name = "types-psycopg2", specifier = ">=2.9.21.20261204" },
 ]
 
