@@ -2,12 +2,12 @@
 
 Run the command declared in `.github/github.json` under
 `qualityGate.inspection.prepare` from the exact checkout before opening it
-in PyCharm. It uses Python 3.13 and syncs the locked development environment.
+in PyCharm. It uses Python 3.13 and syncs the locked `inspection` dependency group.
 It also prepares ignored `.idea/modules.xml` and `.idea/odoo-devkit.iml` with
 the live-check image's Odoo sources, shared addons, and local runtime script
 root. The inspector selects the interpreter and supplies its own profile.
-Container-provided Python dependencies such as PostgreSQL's driver still live
-in the image.
+The local packages give PyCharm the Python APIs used by the container scripts.
+The image build still selects its own runtime dependencies.
 
 The legacy native worker accepts the prepared interpreter with
 `--backend native` and takes dependency roots from explicit framework-root
@@ -37,17 +37,8 @@ or suppress its import and SQL inspections. For a bounded startup assessment,
 select `odoo_devkit/manifest.py`, `docker/scripts/run_odoo_startup.py`, and
 `tests/test_odoo_startup.py` explicitly, plus any other changed Python files.
 
-Two diagnostic categories in `run_odoo_startup.py` are known environment noise
-in the root project's local interpreter:
-
-- `psycopg2` is imported by the container startup wrapper but is not a root
-  project dependency. The selected Odoo base runtime supplies the PostgreSQL
-  driver. Startup unit tests substitute a driver that rejects unexpected
-  connections, so they do not prove container connectivity.
-- `SqlResolveInspection` cannot resolve `ir_module_module` or its `name` and
-  `state` columns without the Odoo database schema. The query reads installed
-  modules from the container's Odoo database; the local IDE has no attached
-  database schema.
+`SqlResolveInspection` can report `ir_module_module` and its `name` and
+`state` columns when the local IDE has no attached Odoo database schema.
 
 Record these findings individually when they appear in a current inspection;
 they may leave the raw verdict RED after actionable Python findings are fixed.
@@ -68,9 +59,6 @@ individual findings even when its count covers the complete native run.
 Keep each retained diagnostic visible in the issue's inspection receipt and
 record its location and reason. These cases are intentional:
 
-- The workflow script's `psycopg2`, `sql`, and `connection` import diagnostics
-  have the same container-driver reason as startup's `psycopg2` diagnostic above.
-  Root dependencies and the offline test loader do not supply a real driver.
 - `_path_exists_safely` catches `OSError` and returns `False`. Its final return
   can be reported as unreachable by the IDE. With the repository's Python 3.13
   inspection interpreter, `Path.exists()` raises `OSError` for an overlong path
@@ -85,15 +73,7 @@ record its location and reason. These cases are intentional:
   keep the raw inputs so the tests exercise conversion.
 - A quoted method name passed to `patch.object` can remain unresolved in the IDE
   even when it exists on the loaded runtime class. Check the exact method and
-  the test that patches it; dynamic loading is not permission to ignore a
-  missing method. The driver's missing local import also affects references
-  to `odoo_data_workflows.psycopg2` in those tests.
-- Bootstrap and restore commit the cached connection after `sanitize_database`
-  establishes it. A warning on the optional `db_conn` field at those commits
-  does not establish a missing connection on the production path; test fixtures
-  must preserve the connection contract too. The reset path guards its cached
-  connection before closing it; an unresolved local driver can still leave a
-  nullable-connection diagnostic inside that guarded block.
+  the test that patches it.
 - `_normalize_path` accepts raw validator input and converts it to a string;
   `emit_key_value_payload` prints generic scalar values. Their object-to-string
   warnings describe deliberate conversion boundaries.
