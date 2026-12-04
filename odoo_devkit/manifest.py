@@ -287,7 +287,7 @@ def _resolve_addon_context(repo: RepoDefinition, build: dict[str, object]) -> Re
         return repo
     contexts = build.get("additional_contexts", {})
     value = contexts.get(repo.build_context, "") if isinstance(contexts, dict) else ""
-    match = GIT_CONTEXT.fullmatch(value) if isinstance(value, str) else None
+    match = GIT_CONTEXT.fullmatch(value if isinstance(value, str) else "")
     if match is None:
         raise ValueError(f"Compose build context {repo.build_context!r} must be a Git HTTPS URL pinned to a full commit")
     url, ref = match.groups()

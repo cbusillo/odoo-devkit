@@ -74,15 +74,18 @@ class OdooSourcesTestCase(unittest.TestCase):
             path_variables_file=path_variables_file,
         )
 
-    def test_build_context_attaches_only_selected_modules_to_workspace_and_ide(self) -> None:
-        addons = self.root / "upstream"
-        init_fixture_repository(addons)
+    def make_addon_repository(self) -> tuple[Path, str]:
+        upstream = self.root / "upstream"
+        init_fixture_repository(upstream)
         for name in ("selected", "ignored"):
-            (addons / name).mkdir()
-            (addons / name / "__manifest__.py").write_text("{}\n")
-        self.git(addons, "add", ".")
-        self.git(addons, "commit", "-qm", "Add upstream addons")
-        commit = self.git(addons, "rev-parse", "HEAD")
+            (upstream / name).mkdir()
+            (upstream / name / "__manifest__.py").write_text("{}\n")
+        self.git(upstream, "add", ".")
+        self.git(upstream, "commit", "-qm", "Add upstream addons")
+        return upstream, self.git(upstream, "rev-parse", "HEAD")
+
+    def test_build_context_attaches_only_selected_modules_to_workspace_and_ide(self) -> None:
+        addons, commit = self.make_addon_repository()
         url = "https://github.com/example/addons.git"
         self.manifest_path.write_text(
             self.manifest_path.read_text()
@@ -120,19 +123,14 @@ class OdooSourcesTestCase(unittest.TestCase):
                 workspace.workspace_status(manifest=manifest, devkit_repo_path=SHARED_PROFILE.parent.parent.parent)["current"]
             )
             prepared = self.prepare()
-            module = ElementTree.parse(Path(str(prepared["module_path"])))
+            module_path = prepared["module_path"]
+            assert isinstance(module_path, str)
+            module = ElementTree.parse(module_path)
             self.assertIn(checkout.as_uri(), [content.get("url") for content in module.findall("./component/content")])
             self.assertFalse(self.prepare()["changed"])
 
     def test_resetting_module_selection_restores_the_managed_checkout(self) -> None:
-        upstream = self.root / "upstream"
-        init_fixture_repository(upstream)
-        for name in ("selected", "ignored"):
-            (upstream / name).mkdir()
-            (upstream / name / "__manifest__.py").write_text("{}\n")
-        self.git(upstream, "add", ".")
-        self.git(upstream, "commit", "-qm", "Add upstream addons")
-        commit = self.git(upstream, "rev-parse", "HEAD")
+        upstream, commit = self.make_addon_repository()
         checkout = self.root / "shared"
         self.git(self.root, "clone", str(upstream), str(checkout))
         self.git(checkout, "sparse-checkout", "set", "--cone", "selected")
