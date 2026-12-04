@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree
 
-from odoo_devkit import workspace
+from odoo_devkit import build_ide, workspace
 from odoo_devkit.cli import build_parser
 from odoo_devkit.local_runtime import resolve_manifest_container_addons_paths, resolve_manifest_pycharm_addons_paths
 from odoo_devkit.manifest import RepoDefinition, load_workspace_manifest
@@ -186,6 +187,72 @@ class OdooSourcesTestCase(unittest.TestCase):
         before = idea_files(self.project)
         self.assertFalse(self.prepare()["changed"])
         self.assertEqual(before, idea_files(self.project))
+
+    def test_manifestless_docker_preparation_exports_build_revision_and_attaches_sources(self) -> None:
+        self.manifest_path.unlink()
+        scripts = self.project / "docker/scripts"
+        scripts.mkdir(parents=True)
+        dockerfile = self.project / "Dockerfile"
+        dockerfile.write_text(
+            "ARG ODOO_SOURCE_REPOSITORY=https://example.test/odoo.git\nARG ODOO_SOURCE_REF=19.0\nFROM scratch AS odoo-source\n"
+        )
+        addon_manifest = Path("addons/image_addon/__manifest__.py")
+
+        def build(*arguments: str) -> None:
+            self.assertIn(f"ODOO_SOURCE_REV={self.commit}", arguments)
+            self.assertEqual(Path(arguments[-1]), self.project)
+            output = next(argument.split("dest=", 1)[1] for argument in arguments if argument.startswith("type=local,dest="))
+            export = Path(output)
+            shutil.copytree(self.source, export / "core", ignore=shutil.ignore_patterns(".git"))
+            (export / addon_manifest).parent.mkdir(parents=True)
+            (export / addon_manifest).write_text("{}")
+
+        arguments = build_parser().parse_args(["workspace", "prepare-ide"])
+        with (
+            mock.patch("odoo_devkit.cli.Path.cwd", return_value=self.project),
+            mock.patch.object(build_ide, "_git", side_effect=[str(self.project), f"{self.commit}\trefs/heads/19.0"]) as git,
+            mock.patch("odoo_devkit.image_addons._docker", side_effect=build),
+            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            arguments.handler(arguments)
+        git.assert_called_with(self.project, "ls-remote", "--exit-code", "https://example.test/odoo.git", "refs/heads/19.0")
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["odoo_commit"], self.commit)
+        self.assertTrue((Path(result["pinned_roots"][0]).parent / addon_manifest).is_file())
+        module = ElementTree.parse(result["module_path"])
+        self.assertEqual(
+            {content.get("url") for content in module.findall("./component/content")},
+            {f"file://{self.project}", f"file://{result['odoo_source_path']}", f"file://{result['pinned_roots'][0]}"},
+        )
+        self.assertIn(f"file://{scripts}", {source.get("url") for source in module.findall("./component/content/sourceFolder")})
+        self.assertFalse((self.project / ".venv").exists())
+        self.assertFalse((self.project / INSPECTION_PROFILE).exists())
+
+    def test_live_check_preparation_refuses_missing_image_source_revision(self) -> None:
+        self.manifest_path.unlink()
+        inputs = self.project / build_ide.LIVE_CHECK_INPUTS
+        inputs.parent.mkdir(parents=True)
+        inputs.write_text(
+            json.dumps(
+                {
+                    "series": "19.0",
+                    "image": f"ghcr.io/example/runtime@sha256:{'a' * 64}",
+                    "shared_ref": self.commit,
+                    "shared_repository": "example/addons",
+                }
+            )
+        )
+        metadata = subprocess.CompletedProcess([], 0, stdout='{"annotations":{"io.github.cbusillo.odoo-series":"19.0"}}')
+        with (
+            mock.patch.object(build_ide, "_docker", return_value=metadata),
+            mock.patch.object(build_ide, "export_ide_sources") as export,
+            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
+            self.assertRaisesRegex(ValueError, "does not declare its pinned Odoo"),
+        ):
+            build_ide.prepare_build_ide(self.project)
+        export.assert_not_called()
+        self.assertFalse((self.project / ".idea").exists())
 
     def pinned_checkouts(self) -> tuple[Path, Path]:
         shared = self.root / "shared-addons"

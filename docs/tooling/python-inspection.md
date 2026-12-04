@@ -24,11 +24,12 @@ tracked files attached. To work on Launchplane, `odoo-docker`, or another
 sibling, open it as its own PyCharm project. Attaching it to this project does
 not persist: preparation rewrites the module files, and the attachment adds a
 mapping to the tracked `.idea/vcs.xml`.
-The environment contains the root project's locked dependencies; runtime-only
-packages supplied by the container may still produce unresolved imports locally.
-Runtime scripts also import sibling scripts through their execution directory;
-that directory is not declared as a separate IDE source root. Inspect those
-imports explicitly before attributing unresolved references to container packages.
+The repository also declares `qualityGate.inspection.prepare.command` for
+inspectors that run repository-provided preparation. This attaches the
+live-check image's Odoo sources, shared addons, and local runtime script root.
+Run the command from the exact checkout before opening it in the IDE. The
+inspector supplies its own profile. Container-provided Python dependencies
+such as PostgreSQL's driver still live in the image.
 The generated module does not exclude `tmp/`; keep scratch Python files out of
 whole-project evidence or select explicit files for a bounded assessment.
 
@@ -36,7 +37,7 @@ For a preparation/open-only check, use the skill's `open-worktree` command.
 Preparation must leave tracked files and the Git index unchanged. Do not copy
 IDE files from another checkout, commit generated interpreter bindings, or
 repair the global SDK table by hand. Existing ignored IDE state is local;
-preparation owns the three generated files named above.
+preparation owns the generated interpreter and module files named above.
 
 A successful setup is not a clean inspection result. Require current GREEN or
 RED evidence covering the requested files and verified helper-owned project

@@ -5,9 +5,9 @@
     {
       "description": "Keep native CI fixtures on their exact devtools channel while updating immutable digests.",
       "customType": "regex",
-      "managerFilePatterns": ["/^\\.github/workflows/devkit-live-checks\\.yml$/"],
+      "managerFilePatterns": ["/^tests\\/live_odoo\\/inputs\\.json$/"],
       "matchStrings": [
-        "image: (?<depName>ghcr\\.io/cbusillo/odoo-docker):(?<currentValue>\\d+\\.\\d+-devtools)@(?<currentDigest>sha256:[a-f0-9]{64})\\b"
+        "\"image\": \"(?<depName>ghcr\\.io/cbusillo/odoo-docker):(?<currentValue>\\d+\\.\\d+-devtools)@(?<currentDigest>sha256:[a-f0-9]{64})\\b"
       ],
       "datasourceTemplate": "docker",
       "versioningTemplate": "exact"

@@ -163,6 +163,23 @@ repository's configured inspection preparation command when its caller supplies
 the local devkit/source paths and pin. Normal workspace sync continues to own
 the generated cockpit and run configurations; it does not change IDE roots.
 
+### Shared repositories
+
+From the root of odoo-devkit or odoo-docker, run the command declared in
+`qualityGate.inspection.prepare.command` in `.github/github.json`. These
+checkouts get their sources directly from their build inputs.
+Devkit uses the immutable image and shared-addons revision from
+`tests/live_odoo/inputs.json`, which also feeds the live checks. Docker uses
+its Dockerfile's Odoo source arguments and exports its existing Odoo source
+and community addon stages. When the Dockerfile specifies a branch, the
+command resolves it to a commit before exporting, as the image workflow does.
+
+Docker Buildx exports core and addon source files into the external
+`${XDG_CACHE_HOME:-$HOME/.cache}/odoo-devkit/ide` cache. The command attaches
+them as content roots, adds Devkit's local runtime scripts to Python's source
+roots and prints the resolved Odoo commit. The source export lives outside the virtual environment. Run preparation before opening the exact project and
+apply the inspector's own profile when launching it.
+
 ### Addons from a Compose image build
 
 For a product that already builds with Compose, use the build's existing Git

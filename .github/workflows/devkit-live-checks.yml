@@ -26,20 +26,16 @@ jobs:
   devkit-live-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - series: '20.0'
-            image: ghcr.io/cbusillo/odoo-docker:20.0-devtools@sha256:b195fa17b6f008887ded9ce800cdce18e306e6fdc3eb15b64ff4f1a4c7095183
-            shared_ref: 158bec70b8c216a47d6f86510dcad8c769db6d19
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Read the pinned live-check inputs
+        id: inputs
+        run: jq -r 'to_entries[] | "\(.key)=\(.value)"' tests/live_odoo/inputs.json >> "$GITHUB_OUTPUT"
       - name: Checkout the real settings addon and its test loader
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: cbusillo/odoo-shared-addons
-          ref: ${{ matrix.shared_ref }}
+          repository: ${{ steps.inputs.outputs.shared_repository }}
+          ref: ${{ steps.inputs.outputs.shared_ref }}
           path: .ci-support
           sparse-checkout: |
             launchplane_settings
@@ -52,8 +48,8 @@ jobs:
       - name: Run live checks and planted faults on throwaway databases
         run: >-
           uv run --locked python -m odoo_devkit.addon_ci
-          --image ${{ matrix.image }}
-          --odoo-version ${{ matrix.series }}
+          --image ${{ steps.inputs.outputs.image }}
+          --odoo-version ${{ steps.inputs.outputs.series }}
           --addons-root tests/live_odoo/addons
           --support-root .ci-support
           --devkit-checks
@@ -63,6 +59,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: devkit-live-checks-${{ matrix.series }}
+          name: devkit-live-checks-${{ steps.inputs.outputs.series }}
           path: ci-evidence
           if-no-files-found: error

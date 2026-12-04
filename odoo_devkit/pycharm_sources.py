@@ -71,8 +71,64 @@ def prepare_odoo_sources(
         for root in addon_roots
         if root.parent != workspace_path / IMAGE_ADDONS_DIRECTORY
     )
-    path_variables = _read_path_variables(path_variables_file)
+    replaced_shared_root = (
+        workspace_path / "sources/shared-addons"
+        if shared_addons_source is not None and shared_addons_source.resolve() != workspace_path / "sources/shared-addons"
+        else None
+    )
+    return _attach_sources(
+        project_path,
+        source_path,
+        source_commit,
+        source_series,
+        pinned_roots=pinned_roots,
+        addon_roots=addon_roots,
+        workspace_path=workspace_path,
+        replaced_shared_root=replaced_shared_root,
+        path_variables_file=path_variables_file,
+        shared_profile=shared_profile,
+    )
 
+
+def attach_build_sources(
+    project_path: Path,
+    source_path: Path,
+    source_commit: str,
+    source_series: str,
+    addon_roots: tuple[Path, ...],
+    cache_path: Path,
+) -> dict[str, object]:
+    source_path = _outside_project(source_path, project_path, "Odoo dependency")
+    _verify_source_layout(source_path, source_series)
+    scripts = project_path / RUNTIME_SCRIPTS
+    return _attach_sources(
+        project_path,
+        source_path,
+        source_commit,
+        source_series,
+        addon_roots=addon_roots,
+        managed_build_cache=cache_path,
+        python_source_roots=(source_path, scripts) if scripts.is_dir() else (source_path,),
+    )
+
+
+def _attach_sources(
+    project_path: Path,
+    source_path: Path,
+    source_commit: str,
+    source_series: str,
+    *,
+    pinned_roots: list[PinnedRoot] | None = None,
+    addon_roots: tuple[Path, ...] = (),
+    workspace_path: Path | None = None,
+    replaced_shared_root: Path | None = None,
+    path_variables_file: Path | None = None,
+    shared_profile: Path | None = None,
+    managed_build_cache: Path | None = None,
+    python_source_roots: tuple[Path, ...] = (),
+) -> dict[str, object]:
+    path_variables = _read_path_variables(path_variables_file)
+    pinned_roots = pinned_roots or []
     idea_path = project_path / ".idea"
     if idea_path.is_symlink():
         raise ValueError("IDE preparation cannot follow a symlinked .idea directory")
@@ -81,29 +137,42 @@ def prepare_odoo_sources(
     manager = module_root.find("./component[@name='NewModuleRootManager']")
     if manager is None:
         raise ValueError(f"Missing NewModuleRootManager in {module_path.name}")
-    replaced_shared_root = (
-        workspace_path / "sources/shared-addons"
-        if shared_addons_source is not None and shared_addons_source.resolve() != workspace_path / "sources/shared-addons"
-        else None
-    )
-    attached_paths = set()
+    attached_paths: dict[Path, ElementTree.Element] = {}
     original_contents = tuple(manager.findall("content"))
     for content in original_contents:
         content_path = _idea_path(content.get("url", ""), project_path, _module_directory(module_path), path_variables).resolve()
-        if content_path == replaced_shared_root or _obsolete_managed_addon_root(content_path, workspace_path, addon_roots):
+        if (
+            content_path == replaced_shared_root
+            or (workspace_path is not None and _obsolete_managed_addon_root(content_path, workspace_path, addon_roots))
+            or (
+                managed_build_cache is not None
+                and content_path.is_relative_to(managed_build_cache)
+                and content_path not in (source_path, *addon_roots)
+            )
+        ):
             manager.remove(content)
             continue
-        attached_paths.add(content_path)
+        attached_paths[content_path] = content
         if content_path != source_path and (content_path / "odoo" / "release.py").is_file():
             raise ValueError("A different Odoo source root is already attached; reconcile it in Project Structure first")
-    _reject_other_pinned_checkouts(attached_paths - {project_path, source_path}, pinned_roots)
+    _reject_other_pinned_checkouts(attached_paths.keys() - {project_path, source_path}, pinned_roots)
 
     writes: dict[Path, bytes] = {}
     dependency_roots = tuple(dict.fromkeys((*(pinned.path for pinned in pinned_roots), *addon_roots)))
-    missing_roots = [root for root in (source_path, *dependency_roots) if root not in attached_paths]
-    for root in missing_roots:
-        ElementTree.SubElement(manager, "content", {"url": _idea_url(root)})
-    if tuple(manager.findall("content")) != original_contents:
+    for root in (source_path, *dependency_roots):
+        if root not in attached_paths:
+            attached_paths[root] = ElementTree.SubElement(manager, "content", {"url": _idea_url(root)})
+    source_folders_added = False
+    for root in python_source_roots:
+        content = attached_paths[project_path if root.is_relative_to(project_path) else root]
+        existing = {
+            _idea_path(folder.get("url", ""), project_path, _module_directory(module_path), path_variables).resolve()
+            for folder in content.findall("sourceFolder")
+        }
+        if root not in existing:
+            ElementTree.SubElement(content, "sourceFolder", {"url": _idea_url(root), "isTestSource": "false"})
+            source_folders_added = True
+    if source_folders_added or tuple(manager.findall("content")) != original_contents:
         writes[module_path] = _xml_bytes(module_root)
     if modules_root is not None:
         writes[modules_path] = _xml_bytes(modules_root)
@@ -245,6 +314,11 @@ def _verify_clean_checkout(checkout: Path, expected_commit: str, label: str) -> 
 
 def _verify_source(source_path: Path, expected_commit: str, expected_series: str) -> tuple[str, str]:
     commit = _verify_clean_checkout(source_path, expected_commit, "Odoo")
+    _verify_source_layout(source_path, expected_series)
+    return commit, expected_series
+
+
+def _verify_source_layout(source_path: Path, expected_series: str) -> None:
     if (
         not (source_path / "odoo" / "addons" / "base" / "__manifest__.py").is_file()
         or not (source_path / "addons" / "web" / "__manifest__.py").is_file()
@@ -263,7 +337,6 @@ def _verify_source(source_path: Path, expected_commit: str, expected_series: str
         raise ValueError("Cannot determine the Odoo source series from release metadata")
     if series != expected_series:
         raise ValueError(f"Odoo source series mismatch: expected {expected_series}, found {series}")
-    return commit, expected_series
 
 
 def _project_module(

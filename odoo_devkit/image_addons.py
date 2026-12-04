@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,25 +77,48 @@ def materialize_image_addons(workspace: Path, source: ImageAddonSource) -> Path:
     if IMMUTABLE_IMAGE.fullmatch(image) is None:
         raise ValueError("IDE image addons require an immutable image")
     destination = workspace / source.relative_path
-    if destination.is_symlink() or (destination.exists() and not _has_addon(destination)):
-        raise ValueError(f"Invalid image addon materialization at {destination}; remove it and retry")
+    return export_ide_sources(
+        destination,
+        f"FROM {image} AS base\nFROM scratch\nCOPY --from=base {IMAGE_ADDONS_PATH}/ /\n",
+        _has_addon,
+        build_options=("--platform", source.platform) if source.platform else (),
+    )
+
+
+def export_ide_sources(
+    destination: Path,
+    dockerfile: str,
+    valid: Callable[[Path], bool],
+    *,
+    context: Path | None = None,
+    build_options: tuple[str, ...] = (),
+) -> Path:
+    if destination.is_symlink() or (destination.exists() and not valid(destination)):
+        raise ValueError(f"Invalid IDE source export at {destination}")
     if destination.is_dir():
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="extract-", dir=destination.parent) as temporary:
         root = Path(temporary)
         output = root / "out"
-        (root / "Dockerfile").write_text(
-            f"FROM {image} AS base\nFROM scratch\nCOPY --from=base {IMAGE_ADDONS_PATH}/ /\n", encoding="utf-8"
+        build_file = root / "Dockerfile"
+        build_file.write_text(dockerfile, encoding="utf-8")
+        _docker(
+            "buildx",
+            "build",
+            *build_options,
+            "--file",
+            str(build_file),
+            "--output",
+            f"type=local,dest={output}",
+            str(context or root),
         )
-        platform_args = ("--platform", source.platform) if source.platform else ()
-        _docker("buildx", "build", *platform_args, "--output", f"type=local,dest={output}", str(root))
-        if not _has_addon(output):
-            raise ValueError(f"Image {image} contains no Odoo modules at {IMAGE_ADDONS_PATH}")
+        if not valid(output):
+            raise ValueError(f"BuildKit did not export the expected IDE sources for {destination.name}")
         try:
             output.rename(destination)
         except OSError:
-            if destination.is_symlink() or not _has_addon(destination):
+            if destination.is_symlink() or not valid(destination):
                 raise
     return destination
 

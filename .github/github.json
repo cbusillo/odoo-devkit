@@ -45,6 +45,7 @@
       "ide": "PyCharm",
       "scopePreference": "changed_files",
       "prepare": {
+        "command": "uv run --locked platform workspace prepare-ide",
         "python": {
           "version": "3.13",
           "moduleName": "odoo-devkit",
