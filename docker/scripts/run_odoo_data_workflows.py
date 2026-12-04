@@ -1710,8 +1710,8 @@ class OdooDataWorkflowRunner:
         if payload is None:
             return {}
 
-        def items(payload: dict[str, object], name: str) -> list[dict[str, object]]:
-            values = payload.get(name)
+        def items(override_payload: dict[str, object], name: str) -> list[dict[str, object]]:
+            values = override_payload.get(name)
             if values is None:
                 return []
             if not isinstance(values, list) or any(not isinstance(value, dict) for value in values):
