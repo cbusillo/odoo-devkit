@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from .runtime_environment import sanitized_subprocess_environment
@@ -12,6 +13,17 @@ GIT_CONTEXT = re.compile(r"(https://[^@?#\s]+\.git)#([0-9a-fA-F]{40})")
 IMMUTABLE_IMAGE = re.compile(r"[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}")
 IMAGE_ADDONS_DIRECTORY = Path("sources/image-addons")
 IMAGE_ADDONS_PATH = "/opt/launchplane/addons"
+
+
+@dataclass(frozen=True)
+class ImageAddonSource:
+    reference: str
+    platform: str | None
+
+    @property
+    def relative_path(self) -> Path:
+        digest = self.reference.rsplit(":", 1)[1]
+        return IMAGE_ADDONS_DIRECTORY / (f"{digest}-{self.platform.replace('/', '-')}" if self.platform else digest)
 
 
 def read_compose_build(project: Path, compose_file: str, service: str) -> dict[str, object]:
@@ -27,13 +39,16 @@ def read_compose_build(project: Path, compose_file: str, service: str) -> dict[s
         "--no-env-resolution",
         "--no-consistency",
     )
-    build = json.loads(result.stdout).get("services", {}).get(service, {}).get("build")
+    service_config = json.loads(result.stdout).get("services", {}).get(service, {})
+    build = service_config.get("build")
     if not isinstance(build, dict):
         raise ValueError(f"Compose service {service!r} in {compose_file} has no build definition")
+    if "platform" in service_config:
+        return {**build, "platforms": [service_config["platform"]]}
     return build
 
 
-def read_base_image(project: Path, build: dict[str, object], stage: str) -> str:
+def read_base_image(project: Path, build: dict[str, object], stage: str) -> ImageAddonSource:
     if "dockerfile_inline" in build:
         raise ValueError("IDE image addons require a Dockerfile in the tenant checkout")
     context = build.get("context")
@@ -45,19 +60,22 @@ def read_base_image(project: Path, build: dict[str, object], stage: str) -> str:
         fields = line.split()
         if len(fields) == 4 and fields[0].lower() == "from" and fields[2].lower() == "as" and fields[3] == stage:
             if IMMUTABLE_IMAGE.fullmatch(fields[1]):
-                return fields[1]
+                platforms = build.get("platforms", [])
+                if not isinstance(platforms, list) or any(
+                    not isinstance(platform, str) or not re.fullmatch(r"[a-z0-9_]+/[a-z0-9_]+(?:/[a-z0-9_]+)?", platform)
+                    for platform in platforms
+                ):
+                    raise ValueError("Expected literal build platforms for IDE image addons")
+                return ImageAddonSource(fields[1], next(iter(platforms), None))
             break
     raise ValueError(f"Dockerfile stage {stage!r} in {dockerfile} must use a literal digest-pinned FROM image")
 
 
-def image_addons_path(image: str) -> Path:
-    return IMAGE_ADDONS_DIRECTORY / image.rsplit(":", 1)[1]
-
-
-def materialize_image_addons(workspace: Path, image: str) -> Path:
+def materialize_image_addons(workspace: Path, source: ImageAddonSource) -> Path:
+    image = source.reference
     if IMMUTABLE_IMAGE.fullmatch(image) is None:
         raise ValueError("IDE image addons require an immutable image")
-    destination = workspace / image_addons_path(image)
+    destination = workspace / source.relative_path
     if destination.is_symlink() or (destination.exists() and not _has_addon(destination)):
         raise ValueError(f"Invalid image addon materialization at {destination}; remove it and retry")
     if destination.is_dir():
@@ -69,7 +87,8 @@ def materialize_image_addons(workspace: Path, image: str) -> Path:
         (root / "Dockerfile").write_text(
             f"FROM {image} AS base\nFROM scratch\nCOPY --from=base {IMAGE_ADDONS_PATH}/ /\n", encoding="utf-8"
         )
-        _docker("buildx", "build", "--output", f"type=local,dest={output}", str(root))
+        platform_args = ("--platform", source.platform) if source.platform else ()
+        _docker("buildx", "build", *platform_args, "--output", f"type=local,dest={output}", str(root))
         if not _has_addon(output):
             raise ValueError(f"Image {image} contains no Odoo modules at {IMAGE_ADDONS_PATH}")
         try:

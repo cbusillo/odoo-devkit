@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from odoo_devkit.image_addons import GIT_CONTEXT, image_addons_path, read_base_image, read_compose_build
+from odoo_devkit.image_addons import GIT_CONTEXT, ImageAddonSource, read_base_image, read_compose_build
 from odoo_devkit.runtime_environment import ENVIRONMENT_VARIABLE_NAME_PATTERN, is_single_line_environment_value
 from odoo_devkit.toml_values import read_optional_string as _read_optional_string
 from odoo_devkit.toml_values import read_required_string as _read_required_string
@@ -104,7 +104,12 @@ class WorkspaceManifest:
     runtime_repo: RepoDefinition | None = None
     related_repo_root: Path | None = None
     addon_repos: tuple[RepoDefinition, ...] = ()
-    addon_image: str | None = None
+    addon_image: ImageAddonSource | None = None
+    addon_source_paths: tuple[str, ...] = ()
+
+    @property
+    def workspace_addons_paths(self) -> tuple[str, ...]:
+        return _append_addon_paths(self.runtime.addons_paths, self.addon_source_paths)
 
     @property
     def manifest_directory(self) -> Path:
@@ -134,7 +139,7 @@ def load_workspace_manifest(manifest_path: Path) -> WorkspaceManifest:
     if shared_addons_repo and shared_addons_repo.build_context:
         addon_paths += ("sources/shared-addons",)
     if addon_image:
-        addon_paths += (image_addons_path(addon_image).as_posix(),)
+        addon_paths += (addon_image.relative_path.as_posix(),)
     devkit_repo = _parse_optional_repo_definition(repositories_table, "devkit")
     runtime_repo = _parse_optional_repo_definition(repositories_table, "runtime")
 
@@ -147,7 +152,7 @@ def load_workspace_manifest(manifest_path: Path) -> WorkspaceManifest:
         context=_read_required_string(runtime_table, "context"),
         instance=_read_required_string(runtime_table, "instance"),
         database=_read_required_string(runtime_table, "database"),
-        addons_paths=_append_addon_paths(_read_string_tuple(runtime_table, "addons_paths"), addon_paths),
+        addons_paths=_read_string_tuple(runtime_table, "addons_paths"),
         web_base_url=_read_optional_string(runtime_table, "web_base_url"),
     )
 
@@ -190,6 +195,7 @@ def load_workspace_manifest(manifest_path: Path) -> WorkspaceManifest:
         runtime_repo=runtime_repo,
         addon_repos=addon_repos,
         addon_image=addon_image,
+        addon_source_paths=addon_paths,
     )
 
 
@@ -247,7 +253,7 @@ def _load_addon_sources(
     ide_table: dict[str, object],
     repositories_table: dict[str, object],
     shared_addons_repo: RepoDefinition | None,
-) -> tuple[RepoDefinition | None, tuple[RepoDefinition, ...], str | None]:
+) -> tuple[RepoDefinition | None, tuple[RepoDefinition, ...], ImageAddonSource | None]:
     addon_entries = repositories_table.get("addons", [])
     if not isinstance(addon_entries, list) or not all(isinstance(entry, dict) for entry in addon_entries):
         raise ValueError("Expected [[repos.addons]] entries to be tables")

@@ -1565,7 +1565,7 @@ def resolve_manifest_pycharm_addons_paths(*, manifest: WorkspaceManifest) -> tup
             shared_addons_repo_path=shared_addons_repo_path,
             runtime_repo_path=runtime_repo_path,
         )
-        for addons_path in manifest.runtime.addons_paths
+        for addons_path in manifest.workspace_addons_paths
     ]
     return tuple(str(path) for path in resolved_paths)
 

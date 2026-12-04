@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .image_addons import image_addons_path, materialize_image_addons
+from .image_addons import materialize_image_addons
 from .manifest import RepoDefinition, WorkspaceManifest
 from .pycharm import write_pycharm_support_files
 from .runtime import resolve_runtime_repo_path
@@ -632,7 +632,7 @@ def _workspace_sources(
             )
         )
     if manifest.addon_image:
-        relative_path = image_addons_path(manifest.addon_image)
+        relative_path = manifest.addon_image.relative_path
         sources.append(
             WorkspaceSource(
                 role="image-addons",
@@ -640,8 +640,8 @@ def _workspace_sources(
                 workspace_relative_path=relative_path,
                 resolved_path=workspace_path / relative_path,
                 declared_path=None,
-                declared_url=manifest.addon_image,
-                declared_ref=manifest.addon_image.rsplit("@", 1)[1],
+                declared_url=manifest.addon_image.reference,
+                declared_ref=manifest.addon_image.reference.rsplit("@", 1)[1],
                 materialization="image_directory",
                 editable=False,
             )
@@ -783,8 +783,7 @@ def _ensure_managed_repo_checkout(*, managed_checkout_path: Path, repo_definitio
         _run_git_command(None, "clone", "--origin", "origin", declared_url, str(managed_checkout_path))
     _run_git_command(managed_checkout_path, "fetch", "--tags", "--prune", "origin", declared_ref)
     _run_git_command(managed_checkout_path, "checkout", "--detach", "FETCH_HEAD")
-    if repo_definition.build_context:
-        _select_addon_modules(managed_checkout_path, repo_definition)
+    _select_addon_modules(managed_checkout_path, repo_definition)
     return managed_checkout_path.resolve()
 
 
@@ -842,7 +841,7 @@ def _ensure_symlink(link_path: Path, target_path: Path) -> Path:
 
 
 def _write_odoo_conf(*, manifest: WorkspaceManifest, workspace_path: Path, generated_odoo_conf_path: Path) -> None:
-    rendered_addons_paths = [str((workspace_path / relative_path).resolve()) for relative_path in manifest.runtime.addons_paths]
+    rendered_addons_paths = [str((workspace_path / relative_path).resolve()) for relative_path in manifest.workspace_addons_paths]
     lines = [
         "[options]",
         f"db_name = {manifest.runtime.database}",
@@ -913,7 +912,7 @@ def _write_lock_file(
         f"context = {json.dumps(manifest.runtime.context)}",
         f"instance = {json.dumps(manifest.runtime.instance)}",
         f"database = {json.dumps(manifest.runtime.database)}",
-        f"addons_paths = {_format_string_list(manifest.runtime.addons_paths)}",
+        f"addons_paths = {_format_string_list(manifest.workspace_addons_paths)}",
         "",
         "[generated]",
         f"odoo_conf_path = {json.dumps(str(workspace_path / '.generated' / 'odoo.conf'))}",

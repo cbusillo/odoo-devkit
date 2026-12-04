@@ -12,7 +12,8 @@ from xml.etree import ElementTree
 
 from odoo_devkit import workspace
 from odoo_devkit.cli import build_parser
-from odoo_devkit.manifest import load_workspace_manifest
+from odoo_devkit.local_runtime import resolve_manifest_container_addons_paths, resolve_manifest_pycharm_addons_paths
+from odoo_devkit.manifest import RepoDefinition, load_workspace_manifest
 from odoo_devkit.pycharm_sources import INSPECTION_PROFILE, prepare_odoo_sources
 from tests.git_fixture import commit_fixture_repository, init_fixture_repository
 
@@ -113,6 +114,8 @@ class OdooSourcesTestCase(unittest.TestCase):
             self.assertTrue((checkout / "selected" / "__manifest__.py").is_file())
             self.assertFalse((checkout / "ignored").exists())
             self.assertIn(f"addons_path = {checkout}", result.generated_odoo_conf_path.read_text())
+            self.assertEqual(resolve_manifest_container_addons_paths(manifest=manifest), ())
+            self.assertEqual(resolve_manifest_pycharm_addons_paths(manifest=manifest), (str(checkout),))
             self.assertTrue(
                 workspace.workspace_status(manifest=manifest, devkit_repo_path=SHARED_PROFILE.parent.parent.parent)["current"]
             )
@@ -120,6 +123,23 @@ class OdooSourcesTestCase(unittest.TestCase):
             module = ElementTree.parse(Path(str(prepared["module_path"])))
             self.assertIn(checkout.as_uri(), [content.get("url") for content in module.findall("./component/content")])
             self.assertFalse(self.prepare()["changed"])
+
+    def test_resetting_module_selection_restores_the_managed_checkout(self) -> None:
+        upstream = self.root / "upstream"
+        init_fixture_repository(upstream)
+        for name in ("selected", "ignored"):
+            (upstream / name).mkdir()
+            (upstream / name / "__manifest__.py").write_text("{}\n")
+        self.git(upstream, "add", ".")
+        self.git(upstream, "commit", "-qm", "Add upstream addons")
+        commit = self.git(upstream, "rev-parse", "HEAD")
+        checkout = self.root / "shared"
+        self.git(self.root, "clone", str(upstream), str(checkout))
+        self.git(checkout, "sparse-checkout", "set", "--cone", "selected")
+        self.assertFalse((checkout / "ignored").exists())
+        repository = RepoDefinition(name="shared", url=str(upstream), ref=commit)
+        workspace._ensure_managed_repo_checkout(managed_checkout_path=checkout, repo_definition=repository)
+        self.assertTrue((checkout / "ignored" / "__manifest__.py").is_file())
 
     def test_shared_addons_cannot_override_the_compose_commit(self) -> None:
         self.manifest_path.write_text(
