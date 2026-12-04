@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal
@@ -394,11 +395,9 @@ class SqlCall:
 def _running_odoo_major() -> int | None:
     if not ODOO_RELEASE_FILE.is_file():
         return None
-    spec = importlib.util.spec_from_file_location("_running_odoo_release", ODOO_RELEASE_FILE)
+    loader = SourceFileLoader("_running_odoo_release", str(ODOO_RELEASE_FILE))
+    spec = importlib.util.spec_from_file_location(loader.name, ODOO_RELEASE_FILE, loader=loader)
     if spec is None:
-        return None
-    loader = spec.loader
-    if loader is None:
         return None
     release = importlib.util.module_from_spec(spec)
     loader.exec_module(release)
@@ -1834,14 +1833,14 @@ class OdooDataWorkflowRunner:
         }
         if len(paths) != 1:
             raise OdooDatabaseUpdateError("The read-only QA policy is missing or ambiguous.")
-        spec = importlib.util.spec_from_file_location("copied_readonly_qa_policy", paths.pop())
-        if spec is not None:
-            loader = spec.loader
-            if loader is not None:
-                policy = importlib.util.module_from_spec(spec)
-                loader.exec_module(policy)
-                return policy
-        raise OdooDatabaseUpdateError("The read-only QA policy cannot be loaded.")
+        policy_path = paths.pop()
+        loader = SourceFileLoader("copied_readonly_qa_policy", str(policy_path))
+        spec = importlib.util.spec_from_file_location(loader.name, policy_path, loader=loader)
+        if spec is None:
+            raise OdooDatabaseUpdateError("The read-only QA policy cannot be loaded.")
+        policy = importlib.util.module_from_spec(spec)
+        loader.exec_module(policy)
+        return policy
 
     @staticmethod
     def _readonly_qa_object(value: object) -> dict[str, Any]:
