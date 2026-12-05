@@ -97,17 +97,18 @@ addons visible as project content roots to resolve references such as
 `website.snippets`. Listing paths in the workspace metadata alone does not
 attach them to the IDE.
 
-Run `platform workspace prepare-ide` in the closed tenant checkout with
-its pinned Devkit executable and Docker Buildx available. The command uses
+Run `platform workspace prepare-ide` in the inspector's private copy of the
+tenant checkout with its pinned Devkit executable and Docker Buildx available. The command uses
 `build.base_runtime_image` or the configured Compose base stage to export
 Odoo core and image-owned addons. It checks the image's Odoo revision and
 series annotations and reads the pinned shared-addon and runtime Git sources
 from `workspace.toml`. Repo-addressed sources use their declared repository
 or HTTPS URL and full commit. The local `path` values used for workspace sync
-can be absent on this machine.
+can be absent on this machine. When Devkit and runtime name the same local
+checkout, the runtime can reuse Devkit's repository address with its own commit.
 
 Build preparation uses the external IDE cache and writes untracked project
-metadata in the inspected checkout. It keeps tracked files and the Git index
+metadata in the inspected checkout, including on hosts with no IDE ignore rules. It keeps tracked files and the Git index
 unchanged, preserves SDK and module settings, and fails on ambiguous modules,
 symlinks or a different attached Odoo root. Use the inspection runner's private
 checkout and profile for agent inspection. Limit assessment to repository files

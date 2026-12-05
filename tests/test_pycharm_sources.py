@@ -239,7 +239,9 @@ class OdooSourcesTestCase(unittest.TestCase):
             + f'\n[build]\nodoo_version = "19.0"\nbase_runtime_image = "{image}"\n'
             + '\n[repos.shared_addons]\nname = "shared"\nrepository = "example/addons"\npath = "../missing-addons"\n'
             + f'ref = "{shared_commit}"\n'
-            + '\n[repos.runtime]\nname = "runtime"\nrepository = "example/runtime"\npath = "../missing-runtime"\n'
+            + '\n[repos.devkit]\nname = "runtime"\nrepository = "example/runtime"\npath = "../missing-runtime"\n'
+            + f'ref = "{shared_commit}"\n'
+            + '\n[repos.runtime]\nname = "runtime"\npath = "../missing-runtime"\n'
             + f'ref = "{self.commit}"\n'
         )
         tracked_settings = self.project / ".idea/tenant-dependencies.iml"
@@ -254,16 +256,16 @@ class OdooSourcesTestCase(unittest.TestCase):
             f"dependency=https://github.com/example/runtime.git#{self.commit}": Path("odoo_addon_paths.py"),
         }
 
-        def build(*arguments: str) -> None:
-            context = next((argument for argument in arguments if argument.startswith("dependency=")), None)
-            output = Path(next(arg.split("dest=", 1)[1] for arg in arguments if arg.startswith("type=local,dest=")))
-            dockerfile = Path(arguments[arguments.index("--file") + 1]).read_text()
+        def build(*build_args: str) -> None:
+            context = next((argument for argument in build_args if argument.startswith("dependency=")), None)
+            export_root = Path(next(arg.split("dest=", 1)[1] for arg in build_args if arg.startswith("type=local,dest=")))
+            dockerfile = Path(build_args[build_args.index("--file") + 1]).read_text()
             if context is None:
                 self.assertIn(f"FROM {image} AS base", dockerfile)
-                shutil.copytree(self.source, output / "core", ignore=shutil.ignore_patterns(".git"))
+                shutil.copytree(self.source, export_root / "core", ignore=shutil.ignore_patterns(".git"))
             elif context.endswith(f"runtime.git#{self.commit}"):
                 self.assertIn("COPY --from=dependency /docker/scripts/ /", dockerfile)
-            file = output / exports[context]
+            file = export_root / exports[context]
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("{}")
 
@@ -318,6 +320,7 @@ class OdooSourcesTestCase(unittest.TestCase):
     def test_shared_addons_preparation_reads_the_addon_test_image(self) -> None:
         self.manifest_path.unlink()
         image = f"ghcr.io/example/devtools@sha256:{'a' * 64}"
+        (self.project / "Dockerfile").write_text("FROM scratch\n")
         metadata = self.project / ".github/github.json"
         metadata.parent.mkdir()
         metadata.write_text(json.dumps({"qualityGate": {"test": {"addonImage": image}}}))

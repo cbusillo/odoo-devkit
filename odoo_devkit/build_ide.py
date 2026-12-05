@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -30,9 +31,13 @@ class BuildSources(NamedTuple):
     addon_roots: tuple[Path, ...]
 
 
-def prepare_build_ide(project: Path, manifest: WorkspaceManifest | None = None) -> dict[str, object]:
+def prepare_build_ide(
+    project: Path, manifest: WorkspaceManifest | None = None, *, path_variables_file: Path | None = None
+) -> dict[str, object]:
     if Path(_git(project, "rev-parse", "--show-toplevel")).resolve() != project:
         raise ValueError("IDE preparation requires the exact Git worktree root")
+    if manifest is not None and tenant_ide_project(manifest) != project:
+        raise ValueError("IDE preparation requires the manifest in the exact tenant Git worktree")
     cache_home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     cache = _outside_project(cache_home / "odoo-devkit" / "ide", project, "IDE source cache")
     runtime_scripts = None
@@ -41,11 +46,11 @@ def prepare_build_ide(project: Path, manifest: WorkspaceManifest | None = None) 
         sources, runtime_scripts = _tenant_build_sources(manifest, cache)
     elif (project / LIVE_CHECK_INPUTS).is_file():
         sources = _live_check_sources(project, cache)
-    elif (project / "Dockerfile").is_file():
-        sources = _docker_build_sources(project, cache)
     elif image := _addon_test_image(project):
         sources = _image_build_sources(cache, image)
         checkout_local_metadata = True
+    elif (project / "Dockerfile").is_file():
+        sources = _docker_build_sources(project, cache)
     else:
         raise ValueError("No workspace.toml or supported Odoo build inputs in this checkout")
     return attach_build_sources(
@@ -56,6 +61,7 @@ def prepare_build_ide(project: Path, manifest: WorkspaceManifest | None = None) 
         sources.addon_roots,
         cache,
         runtime_scripts=runtime_scripts,
+        path_variables_file=path_variables_file,
         checkout_local_metadata=checkout_local_metadata,
     )
 
@@ -64,14 +70,20 @@ def _addon_test_image(project: Path) -> str | None:
     metadata = project / QUALITY_METADATA
     if not metadata.is_file():
         return None
-    image = json.loads(metadata.read_text(encoding="utf-8")).get("qualityGate", {}).get("test", {}).get("addonImage")
+    test = json.loads(metadata.read_text(encoding="utf-8"))
+    for key in ("qualityGate", "test"):
+        if not isinstance(test, dict):
+            raise ValueError(f"Expected a JSON object when reading {QUALITY_METADATA} for IDE preparation")
+        test = test.get(key, {})
+    if not isinstance(test, dict):
+        raise ValueError("Expected qualityGate.test to be a JSON object")
+    image = test.get("addonImage")
     if image is not None and not isinstance(image, str):
         raise ValueError("Expected qualityGate.test.addonImage to name a pinned Odoo image")
     return image
 
 
 def _tenant_build_sources(manifest: WorkspaceManifest, cache: Path) -> tuple[BuildSources, Path | None]:
-    tenant_ide_project(manifest)
     compose_image = manifest.addon_image
     image = compose_image.reference if compose_image else manifest.build.base_runtime_image
     platform = (compose_image.platform if compose_image else None) or DEFAULT_ODOO_PLATFORM
@@ -79,7 +91,16 @@ def _tenant_build_sources(manifest: WorkspaceManifest, cache: Path) -> tuple[Bui
         raise ValueError("Tenant IDE preparation requires build.base_runtime_image or a pinned Compose base stage")
     addons = tuple(repo for repo in (manifest.shared_addons_repo, *manifest.addon_repos) if repo is not None)
     addon_contexts = tuple((_repo_context(repo, "addons"), repo.modules) for repo in addons)
-    runtime = manifest.runtime_repo or manifest.devkit_repo
+    devkit = manifest.devkit_repo
+    runtime = manifest.runtime_repo or devkit
+    if (
+        runtime
+        and devkit
+        and not (runtime.url or runtime.repository)
+        and runtime.name == devkit.name
+        and runtime.path == devkit.path
+    ):
+        runtime = replace(runtime, url=devkit.url, repository=devkit.repository)
     runtime_context = _repo_context(runtime, "runtime") if runtime else None
     sources = _image_build_sources(cache, image, manifest.build.odoo_version, platform=platform)
     addon_roots = tuple(_export_git_sources(cache, context, modules=modules) for context, modules in addon_contexts)
@@ -128,9 +149,9 @@ def _image_build_sources(
     if not IMMUTABLE_IMAGE.fullmatch(image):
         raise ValueError("IDE preparation requires an immutable Odoo image")
     manifest = json.loads(_docker("buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}").stdout)
-    annotations = manifest.get("annotations", {})
-    revision = annotations.get("io.github.cbusillo.odoo-source-revision", "")
-    image_series = annotations.get("io.github.cbusillo.odoo-series", "")
+    image_annotations = manifest.get("annotations", {})
+    revision = image_annotations.get("io.github.cbusillo.odoo-source-revision", "")
+    image_series = image_annotations.get("io.github.cbusillo.odoo-series", "")
     if not SOURCE_SERIES.fullmatch(image_series) or not SOURCE_REVISION.fullmatch(revision) or (series and image_series != series):
         raise ValueError(f"Image does not declare its pinned Odoo {series or 'source'} revision: {image}")
     export = export_ide_sources(

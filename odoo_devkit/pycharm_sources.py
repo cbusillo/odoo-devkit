@@ -91,7 +91,7 @@ def tenant_ide_project(manifest: WorkspaceManifest) -> Path:
         raise ValueError("IDE preparation requires a local tenant checkout")
     if manifest.ide.mode != "tenant_repo" or project_path != manifest.manifest_directory:
         raise ValueError("IDE preparation requires tenant_repo mode and a manifest in the exact tenant checkout")
-    return project_path
+    return manifest.manifest_directory
 
 
 def attach_build_sources(
@@ -103,6 +103,7 @@ def attach_build_sources(
     cache_path: Path,
     *,
     runtime_scripts: Path | None = None,
+    path_variables_file: Path | None = None,
     checkout_local_metadata: bool = False,
 ) -> dict[str, object]:
     source_path = _outside_project(source_path, project_path, "Odoo dependency")
@@ -117,6 +118,7 @@ def attach_build_sources(
         source_series,
         addon_roots=addon_roots,
         managed_build_cache=cache_path,
+        path_variables_file=path_variables_file,
         checkout_local_metadata=checkout_local_metadata,
         python_source_roots=(source_path, scripts) if scripts.is_dir() else (source_path,),
     )
@@ -381,6 +383,8 @@ def _project_module(
         module_path = modules_path.parent / f"{module_name}.iml"
         if module_path.exists():
             module_path = module_path.with_name(f"{module_name}-odoo-sources.iml")
+            if module_path.exists():
+                raise ValueError("Existing IDE files reserve the generated module name; reconcile Project Structure first")
         module_root = ElementTree.Element("module", attributes)
         manager = ElementTree.SubElement(module_root, "component", {"name": "NewModuleRootManager"})
         content = ElementTree.SubElement(manager, "content", {"url": _idea_url(project_path)})
