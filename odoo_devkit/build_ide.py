@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from .base_python import BASE_PYTHON_CATALOG_PATH, DEFAULT_ODOO_PLATFORM
+from .base_python import BASE_PYTHON_CATALOG_PATH, DEFAULT_ODOO_PLATFORM, parse_base_python_catalog
 from .image_addons import GIT_CONTEXT, IMAGE_ADDONS_PATH, IMMUTABLE_IMAGE, _docker, export_ide_sources
 from .manifest import RepoDefinition, WorkspaceManifest
 from .pycharm_sources import RUNTIME_SCRIPTS, _git, _outside_project, attach_build_sources, tenant_ide_project
@@ -58,8 +58,8 @@ def prepare_build_ide(
         sources = _docker_build_sources(project, cache)
     else:
         raise ValueError("No workspace.toml or supported Odoo build inputs in this checkout")
-    if sources.image and not (project / "pyproject.toml").is_file():
-        _prepare_image_environment(project, cache, sources.image, sources.platform)
+    if (image := sources.image) and not (project / "pyproject.toml").is_file():
+        _prepare_image_environment(project, cache, image, sources.platform)
     return attach_build_sources(
         project,
         sources.path,
@@ -178,6 +178,8 @@ def _prepare_image_environment(project: Path, cache: Path, image: str, platform:
     version = re.search(r"(?m)^version_info = ([0-9]+\.[0-9]+\.[0-9]+)$", config)
     if version is None:
         raise ValueError(f"Image does not declare a Python version: {image}")
+    constraints = metadata / "constraints.txt"
+    parse_base_python_catalog(constraints.read_text(encoding="utf-8"), image=image, platform=platform)
     environment = project / ".venv"
     if environment.is_symlink():
         raise ValueError(f"Refusing to prepare a symlinked virtual environment: {environment}")
@@ -186,7 +188,9 @@ def _prepare_image_environment(project: Path, cache: Path, image: str, platform:
     interpreter = environment / "bin/python"
     actual = _run_environment_command(project, str(interpreter), "-I", "-c", "import platform; print(platform.python_version())")
     if actual != version[1]:
-        raise ValueError(f"Expected Python {version[1]} in {environment}, found {actual}")
+        raise ValueError(
+            f"Expected Python {version[1]} in {environment}, found {actual}; move the old .venv aside and rerun preparation"
+        )
     _run_environment_command(
         project,
         "uv",
@@ -196,15 +200,18 @@ def _prepare_image_environment(project: Path, cache: Path, image: str, platform:
         "--python",
         str(interpreter),
         "--constraint",
-        str(metadata / "constraints.txt"),
+        str(constraints),
         *IDE_PYTHON_PACKAGES,
     )
 
 
 def _run_environment_command(project: Path, *command: str) -> str:
-    result = subprocess.run(
-        command, cwd=project, env=sanitized_subprocess_environment(), capture_output=True, text=True, timeout=600
-    )
+    try:
+        result = subprocess.run(
+            command, cwd=project, env=sanitized_subprocess_environment(), capture_output=True, text=True, timeout=600
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"Python environment preparation timed out: {command[0]}") from error
     if result.returncode:
         raise ValueError(f"Cannot prepare Python environment: {result.stderr.strip()}")
     return result.stdout.strip()

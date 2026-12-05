@@ -250,9 +250,6 @@ class OdooSourcesTestCase(unittest.TestCase):
         (self.project / ".gitignore").unlink()
         self.git(self.project, "add", "--force", str(tracked_settings))
         before = tracked_settings.read_bytes()
-        venv_marker = self.project / ".venv" / "marker"
-        venv_marker.parent.mkdir()
-        venv_marker.write_text("existing environment")
         exports = {
             None: Path("addons/image_addon/__manifest__.py"),
             f"dependency=https://github.com/example/addons.git#{shared_commit}": Path("shared_addon/__manifest__.py"),
@@ -299,7 +296,6 @@ class OdooSourcesTestCase(unittest.TestCase):
             inspect.assert_called_once_with("buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}")
             self.assertEqual(export.call_count, len(exports))
             self.assertEqual(tracked_settings.read_bytes(), before)
-            self.assertEqual(venv_marker.read_text(), "existing environment")
             self.assertEqual(
                 {file.name for path in result["pinned_roots"] for file in Path(path).iterdir()},
                 {"image_addon", "shared_addon", "odoo_addon_paths.py"},
@@ -332,6 +328,8 @@ class OdooSourcesTestCase(unittest.TestCase):
 
         def export(destination: Path, dockerfile: str, *_: object, **_options: object) -> Path:
             self.assertIn(f"FROM {image} AS base", dockerfile)
+            if destination.exists():
+                return destination
             if "/venv/pyvenv.cfg" in dockerfile:
                 destination.mkdir()
                 (destination / "pyvenv.cfg").write_text("version_info = 3.14.1\n")
@@ -374,11 +372,23 @@ class OdooSourcesTestCase(unittest.TestCase):
             mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
             mock.patch.object(build_ide, "_docker", return_value=image_metadata),
             mock.patch.object(build_ide, "export_ide_sources", side_effect=export),
-            mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment),
+            mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment) as run,
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             arguments.handler(arguments)
-        self.assertEqual(json.loads(output.getvalue())["odoo_commit"], self.commit)
+            self.assertEqual(json.loads(output.getvalue())["odoo_commit"], self.commit)
+            marker = self.project / ".venv" / "marker"
+            marker.write_text("keep existing environment")
+            run.reset_mock()
+            arguments.handler(arguments)
+            self.assertFalse(any(call.args[1:3] == ("uv", "venv") for call in run.call_args_list))
+            self.assertEqual(marker.read_text(), "keep existing environment")
+            run.reset_mock(side_effect=True)
+            run.return_value = "3.14.2"
+            with self.assertRaisesRegex(SystemExit, "move the old .venv aside"):
+                arguments.handler(arguments)
+            run.assert_called_once()
+            self.assertEqual(marker.read_text(), "keep existing environment")
         self.assertTrue((self.project / ".venv/bin/python").is_file())
         self.assertTrue((self.project / ".venv/resolved").is_file())
         self.assertFalse((self.project / INSPECTION_PROFILE).exists())
