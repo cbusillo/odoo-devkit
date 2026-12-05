@@ -323,8 +323,10 @@ def _prepare_ide(arguments: argparse.Namespace) -> dict[str, object]:
         )
     ):
         return prepare_build_ide(Path.cwd().resolve())
+    if not any((*explicit_sources, arguments.shared_addons_source, arguments.runtime_source, arguments.ide_path_variables)):
+        return prepare_build_ide(manifest.resolve().parent, _load_manifest(manifest))
     if not all(explicit_sources):
-        raise ValueError("Tenant IDE preparation requires --odoo-source, --odoo-commit and --odoo-series")
+        raise ValueError("Explicit IDE sources require --odoo-source, --odoo-commit and --odoo-series")
     return prepare_odoo_sources(
         manifest=_load_manifest(manifest, related_repo_root=arguments.related_repo_root),
         source_path=arguments.odoo_source,

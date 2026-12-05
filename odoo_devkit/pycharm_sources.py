@@ -6,7 +6,7 @@ import re
 import subprocess
 import tomllib
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import NamedTuple
 from xml.etree import ElementTree
 
 from .atomic_files import atomic_write_bytes
@@ -45,12 +45,7 @@ def prepare_odoo_sources(
     shared_profile: Path | None = None,
 ) -> dict[str, object]:
     """Prepare local project content roots before opening the exact tenant worktree."""
-    project_path = manifest.tenant_repo.resolve_path(manifest_directory=manifest.manifest_directory)
-    if project_path is None:
-        raise ValueError("IDE preparation requires a local tenant checkout")
-    project_path = cast(Path, project_path)
-    if manifest.ide.mode != "tenant_repo" or project_path != manifest.manifest_directory:
-        raise ValueError("IDE preparation requires tenant_repo mode and a manifest in the exact tenant checkout")
+    project_path = tenant_ide_project(manifest)
     if Path(_git(project_path, "rev-parse", "--show-toplevel")).resolve() != project_path:
         raise ValueError("The tenant project must be a Git worktree root")
     source_path = _outside_project(source_path, project_path, "Odoo dependency")
@@ -90,6 +85,15 @@ def prepare_odoo_sources(
     )
 
 
+def tenant_ide_project(manifest: WorkspaceManifest) -> Path:
+    project_path = manifest.tenant_repo.resolve_path(manifest_directory=manifest.manifest_directory)
+    if project_path is None:
+        raise ValueError("IDE preparation requires a local tenant checkout")
+    if manifest.ide.mode != "tenant_repo" or project_path != manifest.manifest_directory:
+        raise ValueError("IDE preparation requires tenant_repo mode and a manifest in the exact tenant checkout")
+    return project_path
+
+
 def attach_build_sources(
     project_path: Path,
     source_path: Path,
@@ -97,10 +101,15 @@ def attach_build_sources(
     source_series: str,
     addon_roots: tuple[Path, ...],
     cache_path: Path,
+    *,
+    runtime_scripts: Path | None = None,
+    checkout_local_metadata: bool = False,
 ) -> dict[str, object]:
     source_path = _outside_project(source_path, project_path, "Odoo dependency")
     _verify_source_layout(source_path, source_series)
-    scripts = project_path / RUNTIME_SCRIPTS
+    scripts = runtime_scripts or project_path / RUNTIME_SCRIPTS
+    if runtime_scripts is not None:
+        addon_roots = (*addon_roots, runtime_scripts)
     return _attach_sources(
         project_path,
         source_path,
@@ -108,6 +117,7 @@ def attach_build_sources(
         source_series,
         addon_roots=addon_roots,
         managed_build_cache=cache_path,
+        checkout_local_metadata=checkout_local_metadata,
         python_source_roots=(source_path, scripts) if scripts.is_dir() else (source_path,),
     )
 
@@ -126,6 +136,7 @@ def _attach_sources(
     shared_profile: Path | None = None,
     managed_build_cache: Path | None = None,
     python_source_roots: tuple[Path, ...] = (),
+    checkout_local_metadata: bool = False,
 ) -> dict[str, object]:
     path_variables = _read_path_variables(path_variables_file)
     pinned_roots = pinned_roots or []
@@ -133,7 +144,9 @@ def _attach_sources(
     if idea_path.is_symlink():
         raise ValueError("IDE preparation cannot follow a symlinked .idea directory")
     modules_path = idea_path / "modules.xml"
-    module_path, module_root, modules_root = _project_module(project_path, modules_path, path_variables)
+    module_path, module_root, modules_root = _project_module(
+        project_path, modules_path, path_variables, allow_settings_stubs=checkout_local_metadata
+    )
     manager = module_root.find("./component[@name='NewModuleRootManager']")
     if manager is None:
         raise ValueError(f"Missing NewModuleRootManager in {module_path.name}")
@@ -184,7 +197,7 @@ def _attach_sources(
     # Preflight every destination before writing any project metadata. Tracked
     # configuration is policy, not a place to persist a machine-local source path.
     for path in writes:
-        _require_local_ignored_file(project_path, path)
+        _require_local_file(project_path, path, require_ignored=not checkout_local_metadata)
     previous_bytes = {path: path.read_bytes() if path.is_file() else None for path in writes}
     written_paths = []
     try:
@@ -340,12 +353,17 @@ def _verify_source_layout(source_path: Path, expected_series: str) -> None:
 
 
 def _project_module(
-    project_path: Path, modules_path: Path, path_variables: dict[str, str]
+    project_path: Path, modules_path: Path, path_variables: dict[str, str], *, allow_settings_stubs: bool
 ) -> tuple[Path, ElementTree.Element, ElementTree.Element | None]:
     if modules_path.is_symlink():
         raise ValueError("IDE preparation cannot follow a symlinked modules.xml")
     if not modules_path.exists():
-        if list(modules_path.parent.glob("*.iml")):
+        if any(
+            not allow_settings_stubs
+            or path.is_symlink()
+            or _read_xml(path).find("./component[@name='NewModuleRootManager']") is not None
+            for path in modules_path.parent.glob("*.iml")
+        ):
             raise ValueError("Existing module files have no modules.xml; reconcile the project in PyCharm first")
         module_name = project_path.name
         attributes = {"type": "PYTHON_MODULE", "version": "4"}
@@ -361,6 +379,8 @@ def _project_module(
         if not isinstance(module_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", module_name):
             raise ValueError("Cannot derive a safe PyCharm module name from the tenant project")
         module_path = modules_path.parent / f"{module_name}.iml"
+        if module_path.exists():
+            module_path = module_path.with_name(f"{module_name}-odoo-sources.iml")
         module_root = ElementTree.Element("module", attributes)
         manager = ElementTree.SubElement(module_root, "component", {"name": "NewModuleRootManager"})
         content = ElementTree.SubElement(manager, "content", {"url": _idea_url(project_path)})
@@ -370,7 +390,7 @@ def _project_module(
         modules_root = ElementTree.Element("project", {"version": "4"})
         component = ElementTree.SubElement(modules_root, "component", {"name": "ProjectModuleManager"})
         modules = ElementTree.SubElement(component, "modules")
-        relative_path = f"$PROJECT_DIR$/.idea/{module_name}.iml"
+        relative_path = f"$PROJECT_DIR$/.idea/{module_path.name}"
         ElementTree.SubElement(modules, "module", {"fileurl": f"file://{relative_path}", "filepath": relative_path})
         return module_path, module_root, modules_root
     modules_root = _read_xml(modules_path)
@@ -464,12 +484,14 @@ def _xml_bytes(root: ElementTree.Element) -> bytes:
     return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
-def _require_local_ignored_file(project_path: Path, path: Path) -> None:
+def _require_local_file(project_path: Path, path: Path, *, require_ignored: bool) -> None:
     if path.is_symlink() or not path.resolve().is_relative_to(project_path):
         raise ValueError("IDE preparation cannot write through a symlink outside the project")
     relative_path = path.relative_to(project_path).as_posix()
     if _git(project_path, "ls-files", "--", relative_path):
         raise ValueError(f"Refusing to write machine-local Odoo source paths into tracked {relative_path}")
+    if not require_ignored:
+        return
     ignored = subprocess.run(
         ["git", "-C", str(project_path), "check-ignore", "-q", "--", relative_path],
         env=sanitized_subprocess_environment(),
