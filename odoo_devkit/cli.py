@@ -314,17 +314,16 @@ def _handle_workspace_prepare_ide(arguments: argparse.Namespace) -> None:
 def _prepare_ide(arguments: argparse.Namespace) -> dict[str, object]:
     manifest = arguments.manifest or Path("workspace.toml")
     explicit_sources = arguments.odoo_source, arguments.odoo_commit, arguments.odoo_series
-    if (
-        arguments.manifest is None
-        and not manifest.exists()
-        and not any(explicit_sources)
-        and not any(
-            (arguments.related_repo_root, arguments.shared_addons_source, arguments.runtime_source, arguments.ide_path_variables)
+    source_overrides = any((*explicit_sources, arguments.shared_addons_source, arguments.runtime_source))
+    if not source_overrides:
+        if arguments.manifest is None and not manifest.exists() and arguments.related_repo_root is None:
+            return prepare_build_ide(Path.cwd().resolve(), path_variables_file=arguments.ide_path_variables)
+        selected_manifest = _load_manifest(manifest, related_repo_root=arguments.related_repo_root)
+        return prepare_build_ide(
+            selected_manifest.manifest_directory, selected_manifest, path_variables_file=arguments.ide_path_variables
         )
-    ):
-        return prepare_build_ide(Path.cwd().resolve())
     if not all(explicit_sources):
-        raise ValueError("Tenant IDE preparation requires --odoo-source, --odoo-commit and --odoo-series")
+        raise ValueError("Explicit IDE sources require --odoo-source, --odoo-commit and --odoo-series")
     return prepare_odoo_sources(
         manifest=_load_manifest(manifest, related_repo_root=arguments.related_repo_root),
         source_path=arguments.odoo_source,

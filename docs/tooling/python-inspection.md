@@ -30,6 +30,15 @@ clean. If SDK preparation is unavailable in the installed plugin, retain the
 helper's diagnostic and follow the skill's documented setup path rather than
 repeating an unchanged failed assessment.
 
+## Tenant and shared addon checkouts
+
+Use the repository's declared `qualityGate.inspection.prepare` in a private
+copy of the checkout. Tenant preparation uses its image and manifest pins.
+Shared Addons uses the same digest as its addon tests. The catalog selects the
+profile and keeps the prepared content roots. For a closed project with
+existing dependency checkouts, see the
+[local checkout overrides](workspace-cli.md#local-checkout-overrides).
+
 ## Container-only startup diagnostics
 
 Keep inspections enabled for `docker/scripts/`; do not exclude the directory

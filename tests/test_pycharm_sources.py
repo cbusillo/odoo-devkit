@@ -231,6 +231,129 @@ class OdooSourcesTestCase(unittest.TestCase):
         self.assertFalse((self.project / ".venv").exists())
         self.assertFalse((self.project / INSPECTION_PROFILE).exists())
 
+    def test_tenant_preparation_uses_build_pins_in_a_checkout_without_local_paths(self) -> None:
+        _, shared_commit = self.make_addon_repository()
+        image = f"ghcr.io/example/runtime@sha256:{'a' * 64}"
+        self.manifest_path.write_text(
+            self.manifest_path.read_text()
+            + f'\n[build]\nodoo_version = "19.0"\nbase_runtime_image = "{image}"\n'
+            + '\n[repos.shared_addons]\nname = "shared"\nrepository = "example/addons"\npath = "../missing-addons"\n'
+            + f'ref = "{shared_commit}"\n'
+            + '\n[repos.devkit]\nname = "runtime"\nrepository = "example/runtime"\npath = "../missing-runtime"\n'
+            + f'ref = "{shared_commit}"\n'
+            + '\n[repos.runtime]\nname = "runtime"\npath = "../missing-runtime"\n'
+            + f'ref = "{self.commit}"\n'
+        )
+        tracked_settings = self.project / ".idea/tenant-dependencies.iml"
+        tracked_settings.parent.mkdir()
+        tracked_settings.write_text('<module version="4"><component name="PyDocumentationSettings"/></module>')
+        (self.project / ".gitignore").unlink()
+        self.git(self.project, "add", "--force", str(tracked_settings))
+        before = tracked_settings.read_bytes()
+        exports = {
+            None: Path("addons/image_addon/__manifest__.py"),
+            f"dependency=https://github.com/example/addons.git#{shared_commit}": Path("shared_addon/__manifest__.py"),
+            f"dependency=https://github.com/example/runtime.git#{self.commit}": Path("odoo_addon_paths.py"),
+        }
+
+        def build(*build_args: str) -> None:
+            context = next((argument for argument in build_args if argument.startswith("dependency=")), None)
+            export_root = Path(next(arg.split("dest=", 1)[1] for arg in build_args if arg.startswith("type=local,dest=")))
+            dockerfile = Path(build_args[build_args.index("--file") + 1]).read_text()
+            if context is None:
+                self.assertIn(f"FROM {image} AS base", dockerfile)
+                shutil.copytree(self.source, export_root / "core", ignore=shutil.ignore_patterns(".git"))
+            elif context.endswith(f"runtime.git#{self.commit}"):
+                self.assertIn("COPY --from=dependency /docker/scripts/ /", dockerfile)
+            file = export_root / exports[context]
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("{}")
+
+        metadata = subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=json.dumps(
+                {
+                    "annotations": {
+                        "io.github.cbusillo.odoo-source-revision": self.commit,
+                        "io.github.cbusillo.odoo-series": "19.0",
+                    }
+                }
+            ),
+        )
+        arguments = build_parser().parse_args(["workspace", "prepare-ide"])
+        with (
+            contextlib.chdir(self.project),
+            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
+            mock.patch.object(build_ide, "_docker", return_value=metadata) as inspect,
+            mock.patch("odoo_devkit.image_addons._docker", side_effect=build) as export,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            arguments.handler(arguments)
+            result = json.loads(output.getvalue())
+            module = ElementTree.parse(result["module_path"])
+            self.assertEqual(result["odoo_commit"], self.commit)
+            inspect.assert_called_once_with("buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}")
+            self.assertEqual(export.call_count, len(exports))
+            self.assertEqual(tracked_settings.read_bytes(), before)
+            self.assertEqual(
+                {file.name for path in result["pinned_roots"] for file in Path(path).iterdir()},
+                {"image_addon", "shared_addon", "odoo_addon_paths.py"},
+            )
+            self.assertIn(
+                f"file://{result['pinned_roots'][-1]}",
+                {root.get("url") for root in module.findall("./component/content/sourceFolder")},
+            )
+            self.assertFalse((self.project / INSPECTION_PROFILE).exists())
+            output.truncate(0)
+            output.seek(0)
+            arguments.handler(arguments)
+            self.assertFalse(json.loads(output.getvalue())["changed"])
+            self.assertEqual(export.call_count, len(exports))
+            manager = required_element(module, "./component")
+            manager.remove(manager.findall("content")[-1])
+            module.write(result["module_path"])
+            self.git(self.project, "add", "--force", result["module_path"])
+            with self.assertRaisesRegex(SystemExit, "Refusing to write.*tracked"):
+                arguments.handler(arguments)
+
+    def test_shared_addons_preparation_reads_the_addon_test_image(self) -> None:
+        self.manifest_path.unlink()
+        image = f"ghcr.io/example/devtools@sha256:{'a' * 64}"
+        (self.project / "Dockerfile").write_text("FROM scratch\n")
+        metadata = self.project / ".github/github.json"
+        metadata.parent.mkdir()
+        metadata.write_text(json.dumps({"qualityGate": {"test": {"addonImage": image}}}))
+
+        def export(destination: Path, dockerfile: str, *_: object, **_options: object) -> Path:
+            self.assertIn(f"FROM {image} AS base", dockerfile)
+            shutil.copytree(self.source, destination / "core", ignore=shutil.ignore_patterns(".git"))
+            return destination
+
+        image_metadata = subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=json.dumps(
+                {
+                    "annotations": {
+                        "io.github.cbusillo.odoo-source-revision": self.commit,
+                        "io.github.cbusillo.odoo-series": "19.0",
+                    }
+                }
+            ),
+        )
+        arguments = build_parser().parse_args(["workspace", "prepare-ide"])
+        with (
+            contextlib.chdir(self.project),
+            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
+            mock.patch.object(build_ide, "_docker", return_value=image_metadata),
+            mock.patch.object(build_ide, "export_ide_sources", side_effect=export),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            arguments.handler(arguments)
+        self.assertEqual(json.loads(output.getvalue())["odoo_commit"], self.commit)
+        self.assertFalse((self.project / INSPECTION_PROFILE).exists())
+
     def test_live_check_preparation_refuses_missing_image_source_revision(self) -> None:
         self.manifest_path.unlink()
         inputs = self.project / build_ide.LIVE_CHECK_INPUTS

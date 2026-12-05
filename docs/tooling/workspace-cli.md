@@ -24,9 +24,7 @@ Runtime ownership is split by target type:
 
 ```bash
 uv run platform workspace sync --manifest /path/to/workspace.toml
-uv run platform workspace prepare-ide --manifest /path/to/tenant/workspace.toml \
-  --odoo-source /path/to/odoo-19 --odoo-series 19.0 --odoo-commit <full-source-sha> \
-  --shared-addons-source /path/to/shared-addons --runtime-source /path/to/runtime
+uv run platform workspace prepare-ide --manifest /path/to/tenant/workspace.toml
 uv run platform workspace status --manifest /path/to/workspace.toml
 uv run platform workspace status --manifest /path/to/workspace.toml --check
 uv run platform workspace scaffold-tenant-overlay \
@@ -99,42 +97,44 @@ addons visible as project content roots to resolve references such as
 `website.snippets`. Listing paths in the workspace metadata alone does not
 attach them to the IDE.
 
-1. Obtain an official [Odoo community checkout](https://github.com/odoo/odoo)
-   outside the tenant repository, using the series required by the runtime.
-   Keep it in the host's shared dependency cache and pin a full commit SHA.
-2. Close only the exact tenant project being prepared, or prepare it before its
-   first open. Do not run the generator while that project has an active IDE
-   writer or inspection. Other worktrees can keep their own projects open.
-3. Run `workspace prepare-ide` with that tenant worktree's `workspace.toml`,
-   `--odoo-source`, `--odoo-series`, and `--odoo-commit`. Add
-   `--shared-addons-source` and `--runtime-source` with clean checkouts at the
-   manifest's `repos.shared_addons` and `repos.runtime` refs: the shared addons
-   are attached so sibling and dependency addons resolve, and the runtime's
-   `docker/scripts` so scripts that import the image's helpers resolve. Keep
-   machine-local paths in local invocation/configuration, outside tracked
-   tenant files.
-4. Open and inspect the tenant worktree through the normal inspection helper.
-   Core sources supply resolution context; keep the inspection scope on the
-   tenant files. A successful preparation is setup evidence, not an inspection
-   verdict or a runtime update.
+Run `platform workspace prepare-ide` in the inspector's private copy of the
+tenant checkout with its pinned Devkit executable and Docker Buildx available. The command uses a
+digest-pinned `build.base_runtime_image` or the configured Compose base stage
+to export Odoo core and image-owned addons. It checks the image's Odoo revision and
+series annotations and reads the pinned shared-addon and runtime Git sources
+from `workspace.toml`. Repo-addressed sources use their declared repository
+or HTTPS URL and full commit. The local `path` values used for workspace sync
+can be absent on this machine. When Devkit and runtime name the same local
+checkout, the runtime can reuse Devkit's repository address with its own commit.
 
-The command checks each source checkout's commit, clean Git state and layout,
-and the Odoo release series, without importing Odoo or changing a dependency.
-It adds the content root to the Python module rooted at the exact tenant, or
-creates a minimal project using the tenant's `pyproject.toml` project name when
-no module exists. Existing SDK assignments, content roots, module
-dependencies and other project state remain in place. It writes this devkit's
-shared inspection profile to `.idea/inspectionProfiles/Project_Default.xml`,
-the path tenants declare in `qualityGate.inspection.profile`, so the profile
-travels with the devkit pin.
-This implements the plugin author's supported
+Build preparation uses the external IDE cache and writes untracked project
+metadata in the inspected checkout, including on hosts with no IDE ignore rules. It keeps tracked files and the Git index
+unchanged, preserves settings on an already registered module, and fails on
+ambiguous modules, symlinks or a different attached Odoo root. A settings-only
+`.iml` without `modules.xml` stays in the checkout alongside the new module. Use the inspection runner's private
+checkout and profile for agent inspection. Limit assessment to repository files
+while leaving dependency roots available for resolution. A successful preparation
+is setup evidence. Inspect separately to get findings.
+
+### Local checkout overrides
+
+Use explicit source paths for offline work or a manually prepared PyCharm
+project with verified dependencies.
+
+```bash
+uv run platform workspace prepare-ide --manifest /path/to/tenant/workspace.toml \
+  --odoo-source /path/to/odoo --odoo-series 19.0 --odoo-commit <full-source-sha> \
+  --shared-addons-source /path/to/shared-addons --runtime-source /path/to/runtime
+```
+
+The explicit route checks each source checkout's expected commit, layout and
+clean Git state. It attaches only the supplied roots and any configured Compose
+addon sources, and writes the shared Devkit profile to the ignored
+`.idea/inspectionProfiles/Project_Default.xml` for legacy inspection callers.
+It requires generated IDE files to be Git-ignored. Keep these source paths
+outside tracked tenant files. This implements the plugin author's
 [content-root setup](https://github.com/odoo-ide/pycharm-odoo/wiki/Structure-Odoo-Projects).
 
-Only already ignored, untracked IDE metadata may be changed. Tracked metadata,
-ambiguous tenant modules, malformed paths/XML, a different existing Odoo content
-root on the tenant module,
-or symlinked project metadata require local reconciliation first. The generator
-does not edit ignore policy or overwrite another project's configuration.
 Paths may use `$PROJECT_DIR$`, `$MODULE_DIR$`, or `$USER_HOME$`. Custom IDE path
 variables are resolved only when
 `--ide-path-variables /path/to/selected-ide-config/options/path.macros.xml` is
@@ -157,19 +157,19 @@ modules' content roots remain outside this command's source-attachment check.
 Repeated preparation with the same source and supported paths is a no-op. JSON output records the
 exact project/module paths, source path, commit, series, and changed files.
 
-This command works without workspace materialization, Docker, runtime secrets,
-an installed Odoo interpreter, or tenant code changes. It can serve as the
-repository's configured inspection preparation command when its caller supplies
-the local devkit/source paths and pin. Normal workspace sync continues to own
-the generated cockpit and run configurations; it does not change IDE roots.
+The local override works without Docker unless the manifest opts into Compose
+addon sources. Both preparation modes work without workspace materialization,
+runtime secrets, or an installed Odoo interpreter. Workspace sync owns the
+generated cockpit and run configurations.
 
 ### Shared repositories
 
-From the root of odoo-devkit or odoo-docker, run the command declared in
-`qualityGate.inspection.prepare` in `.github/github.json`. These
-checkouts get their Odoo sources directly from their build inputs. The
-preparation command also syncs the locked `inspection` dependency group for
-their runtime scripts and test fixtures.
+From the root of odoo-devkit, odoo-docker, or odoo-shared-addons, run
+`qualityGate.inspection.prepare` in `.github/github.json`. These checkouts
+use their own build inputs. Devkit and Docker also sync the locked
+`inspection` dependency group for runtime scripts and test fixtures.
+Shared Addons reads its CI image from `qualityGate.test.addonImage` and uses
+the checkout itself for its addon roots.
 Devkit uses the immutable image and shared-addons revision from
 `tests/live_odoo/inputs.json`, which also feeds the live checks. Docker uses
 its Dockerfile's Odoo source arguments and exports its existing Odoo source
@@ -219,9 +219,10 @@ base's `/opt/launchplane/addons` into the workspace without running the image.
 This includes the selected OCA modules and any patches the base build applied.
 Compose and Buildx are required for these settings. This configuration adds
 the selected addon directories to the generated Odoo config and PyCharm
-metadata. Both `sync` and `prepare-ide` can materialize the sources. Omit
-`--shared-addons-source` when using a shared build context. The matching Odoo
-core checkout is still passed with `--odoo-source`.
+metadata. Both `sync` and `prepare-ide` can materialize the sources. With automatic preparation, the configured Compose base also supplies Odoo
+core, and the existing context module selections determine which addons are
+attached. With local checkout overrides, omit `--shared-addons-source` when
+the manifest selects a shared build context.
 
 ## `workspace status`
 
