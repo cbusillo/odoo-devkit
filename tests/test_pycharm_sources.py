@@ -324,16 +324,34 @@ class OdooSourcesTestCase(unittest.TestCase):
         metadata = self.project / ".github/github.json"
         metadata.parent.mkdir()
         metadata.write_text(json.dumps({"qualityGate": {"test": {"addonImage": image}}}))
-        sources = build_ide.BuildSources(self.source, self.commit, "19.0", ())
+
+        def export(destination: Path, dockerfile: str, *_: object, **_options: object) -> Path:
+            self.assertIn(f"FROM {image} AS base", dockerfile)
+            shutil.copytree(self.source, destination / "core", ignore=shutil.ignore_patterns(".git"))
+            return destination
+
+        image_metadata = subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=json.dumps(
+                {
+                    "annotations": {
+                        "io.github.cbusillo.odoo-source-revision": self.commit,
+                        "io.github.cbusillo.odoo-series": "19.0",
+                    }
+                }
+            ),
+        )
         arguments = build_parser().parse_args(["workspace", "prepare-ide"])
         with (
             contextlib.chdir(self.project),
-            mock.patch.object(build_ide, "_image_build_sources", return_value=sources) as prepare_image,
+            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
+            mock.patch.object(build_ide, "_docker", return_value=image_metadata),
+            mock.patch.object(build_ide, "export_ide_sources", side_effect=export),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             arguments.handler(arguments)
-        self.assertEqual(prepare_image.call_args.args[1], image)
-        self.assertEqual(json.loads(output.getvalue())["odoo_source_path"], str(self.source))
+        self.assertEqual(json.loads(output.getvalue())["odoo_commit"], self.commit)
         self.assertFalse((self.project / INSPECTION_PROFILE).exists())
 
     def test_live_check_preparation_refuses_missing_image_source_revision(self) -> None:

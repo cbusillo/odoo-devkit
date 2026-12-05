@@ -70,14 +70,10 @@ def _addon_test_image(project: Path) -> str | None:
     metadata = project / QUALITY_METADATA
     if not metadata.is_file():
         return None
-    test = json.loads(metadata.read_text(encoding="utf-8"))
-    for key in ("qualityGate", "test"):
-        if not isinstance(test, dict):
-            raise ValueError(f"Expected a JSON object when reading {QUALITY_METADATA} for IDE preparation")
-        test = test.get(key, {})
-    if not isinstance(test, dict):
-        raise ValueError("Expected qualityGate.test to be a JSON object")
-    image = test.get("addonImage")
+    document = json.loads(metadata.read_text(encoding="utf-8"))
+    quality_gate = document.get("qualityGate", {}) if isinstance(document, dict) else None
+    test = quality_gate.get("test", {}) if isinstance(quality_gate, dict) else None
+    image = test.get("addonImage") if isinstance(test, dict) else None
     if image is not None and not isinstance(image, str):
         raise ValueError("Expected qualityGate.test.addonImage to name a pinned Odoo image")
     return image
