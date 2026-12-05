@@ -250,6 +250,9 @@ class OdooSourcesTestCase(unittest.TestCase):
         (self.project / ".gitignore").unlink()
         self.git(self.project, "add", "--force", str(tracked_settings))
         before = tracked_settings.read_bytes()
+        venv_marker = self.project / ".venv" / "marker"
+        venv_marker.parent.mkdir()
+        venv_marker.write_text("existing environment")
         exports = {
             None: Path("addons/image_addon/__manifest__.py"),
             f"dependency=https://github.com/example/addons.git#{shared_commit}": Path("shared_addon/__manifest__.py"),
@@ -296,6 +299,7 @@ class OdooSourcesTestCase(unittest.TestCase):
             inspect.assert_called_once_with("buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}")
             self.assertEqual(export.call_count, len(exports))
             self.assertEqual(tracked_settings.read_bytes(), before)
+            self.assertEqual(venv_marker.read_text(), "existing environment")
             self.assertEqual(
                 {file.name for path in result["pinned_roots"] for file in Path(path).iterdir()},
                 {"image_addon", "shared_addon", "odoo_addon_paths.py"},
@@ -319,6 +323,7 @@ class OdooSourcesTestCase(unittest.TestCase):
 
     def test_shared_addons_preparation_reads_the_addon_test_image(self) -> None:
         self.manifest_path.unlink()
+        (self.project / "pyproject.toml").unlink()
         image = f"ghcr.io/example/devtools@sha256:{'a' * 64}"
         (self.project / "Dockerfile").write_text("FROM scratch\n")
         metadata = self.project / ".github/github.json"
@@ -327,8 +332,29 @@ class OdooSourcesTestCase(unittest.TestCase):
 
         def export(destination: Path, dockerfile: str, *_: object, **_options: object) -> Path:
             self.assertIn(f"FROM {image} AS base", dockerfile)
-            shutil.copytree(self.source, destination / "core", ignore=shutil.ignore_patterns(".git"))
+            if "/venv/pyvenv.cfg" in dockerfile:
+                destination.mkdir()
+                (destination / "pyvenv.cfg").write_text("version_info = 3.14.1\n")
+                (destination / "constraints.txt").write_text("requests==2.31.0\nwerkzeug==3.0.0\n")
+            else:
+                shutil.copytree(self.source, destination / "core", ignore=shutil.ignore_patterns(".git"))
             return destination
+
+        def run_environment(project: Path, *command: str) -> str:
+            self.assertEqual(project, self.project)
+            if command[:2] == ("uv", "venv"):
+                self.assertEqual(command[command.index("--python") + 1], "3.14.1")
+                interpreter = Path(command[-1]) / "bin/python"
+                interpreter.parent.mkdir(parents=True)
+                interpreter.touch()
+                return ""
+            if command[:3] == ("uv", "pip", "install"):
+                self.assertTrue(Path(command[command.index("--constraint") + 1]).is_file())
+                self.assertEqual(Path(command[command.index("--python") + 1]), self.project / ".venv/bin/python")
+                (self.project / ".venv" / "resolved").touch()
+                return ""
+            self.assertEqual(Path(command[0]), self.project / ".venv/bin/python")
+            return "3.14.1"
 
         image_metadata = subprocess.CompletedProcess(
             [],
@@ -348,10 +374,13 @@ class OdooSourcesTestCase(unittest.TestCase):
             mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
             mock.patch.object(build_ide, "_docker", return_value=image_metadata),
             mock.patch.object(build_ide, "export_ide_sources", side_effect=export),
+            mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             arguments.handler(arguments)
         self.assertEqual(json.loads(output.getvalue())["odoo_commit"], self.commit)
+        self.assertTrue((self.project / ".venv/bin/python").is_file())
+        self.assertTrue((self.project / ".venv/resolved").is_file())
         self.assertFalse((self.project / INSPECTION_PROFILE).exists())
 
     def test_live_check_preparation_refuses_missing_image_source_revision(self) -> None:

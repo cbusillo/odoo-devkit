@@ -169,7 +169,13 @@ From the root of odoo-devkit, odoo-docker, or odoo-shared-addons, run
 use their own build inputs. Devkit and Docker also sync the locked
 `inspection` dependency group for runtime scripts and test fixtures.
 Shared Addons reads its CI image from `qualityGate.test.addonImage` and uses
-the checkout itself for its addon roots.
+the checkout itself for its addon roots. For image-backed checkouts without
+a `pyproject.toml`, preparation also creates `.venv` using the exact Python
+version in the pinned image’s virtual environment. Existing environments must
+match that version; preparation does not replace them. It installs the libraries used for import resolution (Requests, Werkzeug,
+lxml, Pillow, and native psycopg2-binary), constrained by the image catalog
+where the distribution names match, not the full Linux Odoo runtime. Repositories with a `pyproject.toml` continue to manage
+their environments through uv sync.
 Devkit uses the immutable image and shared-addons revision from
 `tests/live_odoo/inputs.json`, which also feeds the live checks. Docker uses
 its Dockerfile's Odoo source arguments and exports its existing Odoo source
