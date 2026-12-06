@@ -218,8 +218,11 @@ Current runtime ownership is intentionally narrow and explicit:
 - The shared tenant compose database and disposable addon tests use the same
   PostgreSQL 17 Debian 13 image digest as Launchplane's Odoo database renderer.
   Change the digest alongside the corresponding production pin; a major or base
-  upgrade requires deliberate migration planning. Existing tenant DB volumes use the legacy
-  `/var/lib/postgresql/data` layout.
+  upgrade requires deliberate migration planning. Existing tenant DB volumes use
+  the legacy `/var/lib/postgresql/data` layout. A local volume made with an older
+  Debian base needs the documented PostgreSQL collation check before reuse; do
+  not ignore a collation mismatch. See
+  [database image maintenance](https://github.com/cbusillo/launchplane/blob/ba286da7ba9b062b7956e548603a2b3ba2def173/docs/operations.md#postgresql-upgrades-on-odoo-lanes).
 - The shared local compose contract includes the image-owned Launchplane runtime
   addon root `/opt/launchplane/addons` and loads
   `base,web,launchplane_runtime_health` as server-wide modules by default.

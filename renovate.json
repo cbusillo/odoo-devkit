@@ -17,6 +17,7 @@
       "versioningTemplate": "exact"
     },
     {
+      "description": "Track the disposable addon-test database image on the production PostgreSQL tag.",
       "customType": "regex",
       "managerFilePatterns": [
         "/^odoo_devkit\\/addon_ci\\.py$/"
