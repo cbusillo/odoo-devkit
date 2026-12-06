@@ -215,8 +215,10 @@ Current runtime ownership is intentionally narrow and explicit:
   Omission preserves the existing company email. This fixes the company sender
   used by native website contact forms without changing form submissions or
   sending email during bootstrap.
-- The shared tenant compose database service stays pinned to `postgres:17`
-  while existing tenant DB volumes still use the legacy
+- The shared tenant compose database and disposable addon tests use the same
+  PostgreSQL 17 Debian 13 image digest as Launchplane's Odoo database renderer.
+  Change the digest alongside the corresponding production pin; a major or base
+  upgrade requires deliberate migration planning. Existing tenant DB volumes use the legacy
   `/var/lib/postgresql/data` layout.
 - The shared local compose contract includes the image-owned Launchplane runtime
   addon root `/opt/launchplane/addons` and loads

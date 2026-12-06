@@ -1,13 +1,28 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>cbusillo/.github//renovate/default"],
+  "extends": [
+    "github>cbusillo/.github//renovate/default"
+  ],
   "customManagers": [
     {
       "description": "Keep native CI fixtures on their exact devtools channel while updating immutable digests.",
       "customType": "regex",
-      "managerFilePatterns": ["/^tests\\/live_odoo\\/inputs\\.json$/"],
+      "managerFilePatterns": [
+        "/^tests\\/live_odoo\\/inputs\\.json$/"
+      ],
       "matchStrings": [
         "\"image\": \"(?<depName>ghcr\\.io/cbusillo/odoo-docker):(?<currentValue>\\d+\\.\\d+-devtools)@(?<currentDigest>sha256:[a-f0-9]{64})\\b"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "exact"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^odoo_devkit\\/addon_ci\\.py$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>postgres):(?<currentValue>[^@\"\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
       ],
       "datasourceTemplate": "docker",
       "versioningTemplate": "exact"
@@ -15,11 +30,18 @@
   ],
   "packageRules": [
     {
-      "description": "Existing tenant database volumes use the legacy /var/lib/postgresql/data layout, so a Postgres major upgrade is explicit migration work.",
-      "matchDatasources": ["docker"],
-      "matchPackageNames": ["postgres"],
-      "matchUpdateTypes": ["major"],
-      "enabled": false
+      "description": "Update only the production PostgreSQL tag digest; major and base changes require coordinated migration.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "postgres"
+      ],
+      "versioning": "exact",
+      "groupName": "PostgreSQL database digest",
+      "prBodyNotes": [
+        "Coordinate this digest with cbusillo/launchplane's Odoo database pin and the shared-layer test pins before landing."
+      ]
     }
   ]
 }
