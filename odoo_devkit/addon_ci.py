@@ -411,7 +411,7 @@ def run_tests(
                 "--network-alias",
                 "database",
                 "--tmpfs",
-                "/var/lib/postgresql/data",
+                "/var/lib/postgresql",
                 "--env",
                 "POSTGRES_USER=odoo",
                 "--env",
