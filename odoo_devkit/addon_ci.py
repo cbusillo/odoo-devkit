@@ -418,7 +418,7 @@ def run_tests(
                 "POSTGRES_DB=postgres",
                 "--env",
                 "POSTGRES_HOST_AUTH_METHOD=trust",
-                "postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9",
+                "postgres:19-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e",
             ]
         )
         ready_by = time.monotonic() + 60
