@@ -488,8 +488,6 @@ class TestLiveWorkflows(TransactionCase):
                 cls.source,
                 "--init",
                 "base,launchplane_settings,ci_probe,ci_enterprise_probe,ci_dependent_probe",
-                "--without-demo",
-                "all",
                 "--stop-after-init",
                 "--no-http",
             ],

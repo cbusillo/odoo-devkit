@@ -265,6 +265,9 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 self.assertEqual(set(invocation[invocation.index("--init") + 1].split(",")), requested)
                 self.assertEqual(set(invocation[invocation.index("--test-tags") + 1].split(",")), {"/owned_one", "/owned_two"})
                 self.assertIn((support, "/opt/extra_addons"), copy.call_args.args[0])
+                addons_path = invocation[invocation.index("--addons-path") + 1]
+                self.assertNotIn("/opt/enterprise", addons_path.split(","))
+                self.assertIn(f"ODOO_ADDONS_PATH={addons_path}", invocation)
                 evidence = json.loads((root / "results/result.json").read_text())
                 self.assertEqual(set(evidence["installed_addons"]), installed)
 

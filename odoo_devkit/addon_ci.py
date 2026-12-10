@@ -376,7 +376,7 @@ def run_tests(
         result["test_image_id"] = command(
             ["docker", "image", "inspect", image_tag, "--format", "{{.Id}}"], capture=True
         ).stdout.strip()
-        actual_version = command(
+        actual_version, *image_addon_roots = command(
             [
                 "docker",
                 "run",
@@ -392,10 +392,11 @@ def run_tests(
                 "import odoo.release; import websocket; import subprocess; "
                 "from odoo.tests.common import _find_executable; "
                 "subprocess.run([_find_executable(), '--version'], check=True, capture_output=True); "
-                "print('.'.join(map(str, odoo.release.version_info[:2])))",
+                "print('.'.join(map(str, odoo.release.version_info[:2]))); "
+                "import os; print(*filter(os.path.isdir, ['/opt/enterprise']))",
             ],
             capture=True,
-        ).stdout.strip()
+        ).stdout.split()
         if not actual_version.startswith(version + ".") and actual_version != version:
             raise ValueError(f"Expected Odoo {version}, image has {actual_version}")
         command(["docker", "network", "create", "--internal", token])
@@ -432,7 +433,8 @@ def run_tests(
                 raise TimeoutError("Throwaway PostgreSQL did not become ready")
             time.sleep(1)
         inputs = [(addons_root, "/opt/project/addons")]
-        paths = ["/opt/project/addons", "/opt/extra_addons", "/opt/enterprise", "/odoo/addons", "/odoo/odoo/addons"]
+        extra_addons = ["/opt/extra_addons"] if support_root is not None or devkit_checks else []
+        paths = ["/opt/project/addons", *extra_addons, *image_addon_roots, "/odoo/addons", "/odoo/odoo/addons"]
         paths.extend(sorted(set(external_paths)))
         python_paths = ["/odoo", "/opt/project/addons"]
         if tenant is not None:
@@ -470,6 +472,8 @@ def run_tests(
             "PLATFORM_INSTANCE=local",
             "--env",
             "ODOO_BROWSER_BIN=/usr/local/bin/chromium-playwright",
+            "--env",
+            f"ODOO_ADDONS_PATH={','.join(paths)}",
             "--entrypoint",
             *program,
             "--db_host",
@@ -482,8 +486,6 @@ def run_tests(
             ",".join(paths),
             "--data-dir",
             "/tmp/odoo-data",
-            "--without-demo",
-            "all",
             "--init",
             ",".join(result["install_addons"]),
             "--test-enable",
