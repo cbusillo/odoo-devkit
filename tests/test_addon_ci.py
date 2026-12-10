@@ -332,3 +332,24 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
             "0 failed, 0 error(s) of 3 tests"
         )
         self.assertEqual(test_result(log, 0)["tests"], 3)
+
+    def test_log_check_reports_only_unmatched_warning_and_error_records(self) -> None:
+        log = (
+            "2026-12-09 22:45:40,196 20 INFO addon_ci odoo.modules.loading: loading 1 modules...\n"
+            "2026-12-09 22:45:40,197 20 WARNING addon_ci odoo.addons.mail.controllers.attachment: markdown2 is not installed\n"
+            "2026-12-09 22:45:41,001 20 ERROR addon_ci odoo.sql_db: bad query: UPDATE res_partner SET name=name\n"
+            "ERROR: cannot execute UPDATE in a read-only transaction\n"
+            "\n"
+            "2026-12-09 22:45:42,002 20 CRITICAL addon_ci odoo.service.server: Failed to initialize database `x`.\n"
+            "2026-12-09 22:45:43,003 20 INFO addon_ci odoo.tests.stats: done\n"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            ignore_file = Path(temporary) / "log-ignore"
+            ignore_file.write_text(
+                "# Accepted until the image decision\nWARNING .* markdown2 is not installed\n\nread-only transaction\n"
+            )
+            ignore = addon_ci.read_log_ignore(ignore_file)
+        unexpected = addon_ci.unexpected_log_records([log, log], ignore)
+        self.assertEqual(len(unexpected), 2)
+        self.assertTrue(all("CRITICAL" in record and "loading 1 modules" not in record for record in unexpected))
+        self.assertEqual(len(addon_ci.unexpected_log_records([log], [])), 3)

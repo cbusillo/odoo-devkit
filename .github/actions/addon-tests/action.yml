@@ -28,6 +28,9 @@ inputs:
   parallel-workers:
     description: Opt in to two or four post-install workers; serial if omitted
     default: ''
+  log-ignore:
+    description: Ignore file relative to the workspace; when set, unmatched Odoo WARNING, ERROR or CRITICAL records fail the run
+    default: ''
   style-only:
     description: Run style checks while skipping the Odoo addon runner
     default: 'false'
@@ -94,6 +97,7 @@ runs:
         ADDON_CI_HISTORY_TOKEN: ${{ inputs.parallel-workers != '' && github.token || '' }}
         ADDON_CI_PARALLEL_WORKERS: ${{ inputs.parallel-workers }}
         ADDON_CI_METADATA: ${{ inputs.command-metadata }}
+        ADDON_CI_LOG_IGNORE: ${{ inputs.log-ignore }}
       run: |
         set -euo pipefail
         if [ -n "$ADDON_CI_METADATA" ]; then
@@ -105,4 +109,5 @@ runs:
         if [ -n "$ADDON_CI_SUPPORT" ]; then args+=(--support-root "$GITHUB_WORKSPACE/$ADDON_CI_SUPPORT"); fi
         if [ -n "$ADDON_CI_PARALLEL_WORKERS" ]; then args+=(--parallel-workers "$ADDON_CI_PARALLEL_WORKERS"); fi
         if [ -n "$ADDON_CI_IMAGE" ]; then args+=(--image "$ADDON_CI_IMAGE"); fi
+        if [ -n "$ADDON_CI_LOG_IGNORE" ]; then args+=(--log-ignore "$GITHUB_WORKSPACE/$ADDON_CI_LOG_IGNORE"); fi
         uv --directory "$ADDON_CI_ACTION/../../.." run --locked python -m odoo_devkit.addon_ci "${args[@]}"

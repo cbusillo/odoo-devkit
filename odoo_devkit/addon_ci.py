@@ -33,6 +33,7 @@ DEVTOOLS_PORT_SKIP = re.compile(
     r"(skipped [^\n]+? : Failed to detect chrome devtools port after \d+(?:\.\d+)?s\.)$",
     re.MULTILINE,
 )
+LOG_RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \d+ (?P<level>[A-Z]+) ", re.MULTILINE)
 TEST_DATABASE = "addon_ci"
 OPTIONAL_ADDON_ROOTS = ("/opt/extra_addons", "/opt/enterprise")
 
@@ -57,6 +58,7 @@ class AddonResult(TypedDict, total=False):
     failed: int
     errors: int
     tests: int
+    unexpected_log_records: int
     seconds: float
 
 
@@ -109,6 +111,22 @@ def test_result(log: str, exit_code: int) -> TestCounts:
     if skipped := DEVTOOLS_PORT_SKIP.search(log):
         raise TestRunError(f"Incomplete browser coverage: {skipped[1]}", counts)
     return counts
+
+
+def read_log_ignore(path: Path) -> list[re.Pattern[str]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [re.compile(line) for line in lines if line.strip() and not line.startswith("#")]
+
+
+def unexpected_log_records(logs: list[str], ignore: list[re.Pattern[str]]) -> list[str]:
+    unexpected = []
+    for log in logs:
+        starts = list(LOG_RECORD.finditer(log))
+        for start, following in zip(starts, [*starts[1:], None], strict=True):
+            record = log[start.start() : following.start() if following else len(log)].rstrip("\n")
+            if start["level"] in {"WARNING", "ERROR", "CRITICAL"} and not any(pattern.search(record) for pattern in ignore):
+                unexpected.append(record)
+    return unexpected
 
 
 def read_installed_addons(database_container: str) -> list[str]:
@@ -293,8 +311,10 @@ def run_tests(
     timeout: int,
     devkit_checks: bool = False,
     parallel_workers: int | None = None,
+    log_ignore: Path | None = None,
 ) -> None:
     parallel = parallel_workers is not None
+    ignore = read_log_ignore(log_ignore) if log_ignore is not None else None
     if parallel and output.exists() and any(output.iterdir()):
         raise ValueError("Use an empty output directory for parallel evidence")
     owned_addons = discover_addons(addons_root)
@@ -546,6 +566,13 @@ def run_tests(
             if type(count) is not int or count <= 0:
                 raise ValueError("No completed native tests in the parallel result")
             result.update(failed=0, errors=0, tests=count)
+        if ignore is not None:
+            shard_logs = [path.read_text(encoding="utf-8") for path in sorted(output.glob("shards/*.log"))]
+            unexpected = unexpected_log_records([log, *shard_logs], ignore)
+            result["unexpected_log_records"] = len(unexpected)
+            if unexpected:
+                print("Unexpected Odoo log records:", *unexpected, sep="\n")
+                raise ValueError(f"Odoo logged {len(unexpected)} WARNING or ERROR records that the log ignore file does not match")
         result["installed_addons"] = read_installed_addons(database_container)
         missing = sorted(install_addons.difference(result["installed_addons"]))
         if missing:
@@ -601,6 +628,9 @@ def argument_parser() -> argparse.ArgumentParser:
         help="Opt in to this many post-install workers (serial if omitted)",
     )
     parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument(
+        "--log-ignore", type=Path, help="Fail on Odoo WARNING, ERROR or CRITICAL records that no pattern in this file matches"
+    )
     parser.add_argument("--devkit-checks", action="store_true", help="Copy devkit scripts and synthetic live-check addons")
     return parser
 
@@ -628,6 +658,7 @@ def main() -> None:
         timeout=arguments.timeout,
         devkit_checks=arguments.devkit_checks,
         parallel_workers=arguments.parallel_workers,
+        log_ignore=arguments.log_ignore.resolve() if arguments.log_ignore else None,
     )
 
 
