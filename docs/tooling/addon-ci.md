@@ -55,7 +55,7 @@ checkout. Shared-addon CI installs and tests its own full addon set
 independently. The addons path, passed on the command line and as
 `ODOO_ADDONS_PATH`, names `/opt/extra_addons` and `/opt/enterprise` only when
 the runner copies addons there or the image already holds addons there, so
-Odoo logs no warnings about the runner's own configuration. Browser suites use the image's Chromium plus the locked
+Odoo does not warn about those roots being missing or empty. Browser suites use the image's Chromium plus the locked
 CI-only `websocket-client` dependency catalog in `docker/addon-tests`.
 Its Python range covers the 3.13 and 3.14 image families; the base image
 supplies the interpreter that executes Odoo and its addon tests.
