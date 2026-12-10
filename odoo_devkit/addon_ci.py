@@ -33,7 +33,7 @@ DEVTOOLS_PORT_SKIP = re.compile(
     r"(skipped [^\n]+? : Failed to detect chrome devtools port after \d+(?:\.\d+)?s\.)$",
     re.MULTILINE,
 )
-LOG_RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \d+ (?P<level>[A-Z]+) ", re.MULTILINE)
+LOG_RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \d+ (?P<level>[A-Z]+) \S+ \S+: ", re.MULTILINE)
 TEST_DATABASE = "addon_ci"
 OPTIONAL_ADDON_ROOTS = ("/opt/extra_addons", "/opt/enterprise")
 
@@ -114,15 +114,21 @@ def test_result(log: str, exit_code: int) -> TestCounts:
 
 
 def read_log_ignore(path: Path) -> list[re.Pattern[str]]:
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [re.compile(line) for line in lines if line.strip() and not line.startswith("#")]
+    patterns = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if line.strip() and not line.startswith("#"):
+            try:
+                patterns.append(re.compile(line))
+            except re.error as error:
+                raise ValueError(f"{path}:{number}: invalid log ignore pattern: {error}") from error
+    return patterns
 
 
 def unexpected_log_records(logs: list[str], ignore: list[re.Pattern[str]]) -> list[str]:
     unexpected = []
     for log in logs:
         starts = list(LOG_RECORD.finditer(log))
-        ends = [*(match.start() for match in starts[1:]), len(log)]
+        ends = [*(match.start() for match in starts[1:]), len(log)] if starts else []
         for start, end in zip(starts, ends, strict=True):
             record = log[start.start() : end].rstrip("\n")
             if start["level"] in {"WARNING", "ERROR", "CRITICAL"} and not any(pattern.search(record) for pattern in ignore):
@@ -568,7 +574,7 @@ def run_tests(
                 raise ValueError("No completed native tests in the parallel result")
             result.update(failed=0, errors=0, tests=count)
         if ignore is not None:
-            shard_logs = [path.read_text(encoding="utf-8") for path in sorted(output.glob("shards/*.log"))]
+            shard_logs = [path.read_text(encoding="utf-8") for path in sorted(output.glob("shards/*.log"))] if parallel else []
             unexpected = unexpected_log_records([log, *shard_logs], ignore)
             result["unexpected_log_records"] = len(unexpected)
             if unexpected:

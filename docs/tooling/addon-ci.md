@@ -133,7 +133,10 @@ Blank lines and lines starting with `#` are skipped. Like OCA's
 `checklog-odoo`, it is for lines the repository cannot fix itself. A test that
 logs an error on purpose wraps that code in Odoo's `mute_logger`, and a warning
 the repository's code causes is fixed. Callers without an ignore file run
-without the check.
+without the check. The action input and the declared local command opt in
+separately, so a caller names the same file in both. The declared command runs
+from the devkit checkout, so it gives the file as an absolute path, for example
+`--log-ignore "$PWD/.github/odoo-log-ignore.txt"`.
 
 ## Declared local command
 
