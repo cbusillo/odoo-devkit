@@ -80,6 +80,9 @@ to locate Chromium, launch its version check, and import `websocket`.
 
 Each invocation creates uniquely named Docker resources: an internal network,
 Postgres with temporary database storage, a test container and a test image.
+The test container runs under Docker's init process, which reaps orphaned
+browser descendants such as Chrome's crash handler, so Odoo's child-process
+check never finds them as zombies.
 Current addon inputs are copied into the test container with `docker cp`, so
 Docker Desktop cannot retain host handles from source bind mounts. Git inputs
 exclude ignored credentials, environments and repository metadata; already-staged
@@ -235,8 +238,7 @@ post-install class per worker.
 
 Installation and native at-install tests run once. Workers run whole
 post-install classes on separate database and filestore clones, with separate
-Odoo HTTP ports and browser profiles. Docker's init process reaps orphaned
-browser descendants in the parallel container. The seed records what Odoo's
+Odoo HTTP ports and browser profiles. The seed records what Odoo's
 native loader selects. Workers confirm that selection, split by whole class,
 and use the original cross-module browser
 filters. The runner checks each worker's native test identities, browser

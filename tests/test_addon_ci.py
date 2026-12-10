@@ -265,7 +265,10 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
             ):
                 run_fixture()
                 invocation = next(call.args[0] for call in command_mock.call_args_list if call.args[0][:2] == ["docker", "create"])
-                self.assertEqual(set(invocation[invocation.index("--init") + 1].split(",")), requested)
+                self.assertIn("--init", invocation[: invocation.index("--entrypoint")])
+                self.assertEqual(
+                    set(invocation[invocation.index("--init", invocation.index("--entrypoint")) + 1].split(",")), requested
+                )
                 self.assertEqual(set(invocation[invocation.index("--test-tags") + 1].split(",")), {"/owned_one", "/owned_two"})
                 self.assertIn((support, "/opt/extra_addons"), copy.call_args.args[0])
                 addons_path = invocation[invocation.index("--addons-path") + 1]
@@ -288,7 +291,6 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 )
                 self.assertIn("addon_shards.runner", invocation)
                 self.assertNotIn("/opt/enterprise", invocation[invocation.index("--addons-path") + 1].split(","))
-                self.assertIn("--init", invocation[: invocation.index("--entrypoint")])
                 self.assertEqual(stage.call_args.args[0], 4)
 
                 installed.remove("native_startup")
