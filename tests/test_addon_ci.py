@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from odoo_devkit import addon_ci
@@ -332,3 +333,72 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
             "0 failed, 0 error(s) of 3 tests"
         )
         self.assertEqual(test_result(log, 0)["tests"], 3)
+
+    def test_log_check_reports_only_unmatched_warning_and_error_records(self) -> None:
+        log = (
+            "2026-12-09 22:45:40,196 20 INFO addon_ci odoo.modules.loading: loading 1 modules...\n"
+            "2026-12-09 22:45:40,197 20 WARNING addon_ci odoo.addons.mail.controllers.attachment: markdown2 is not installed\n"
+            "2026-12-09 22:45:41,001 20 ERROR addon_ci odoo.sql_db: bad query: UPDATE res_partner SET name=name\n"
+            "ERROR: cannot execute UPDATE in a read-only transaction\n"
+            "\n"
+            "2026-12-09 22:45:42,002 20 CRITICAL addon_ci odoo.service.server: Failed to initialize database `x`.\n"
+            "2026-12-09 22:45:43,003 20 INFO addon_ci odoo.tests.stats: done\n"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            ignore_file = Path(temporary) / "log-ignore"
+            ignore_file.write_text(
+                "# Accepted until the image decision\nWARNING .* markdown2 is not installed\n\nread-only transaction\n"
+            )
+            ignore = addon_ci.read_log_ignore(ignore_file)
+        unexpected = addon_ci.unexpected_log_records([log, log], ignore)
+        self.assertEqual(len(unexpected), 2)
+        self.assertTrue(all("CRITICAL" in record and "loading 1 modules" not in record for record in unexpected))
+        self.assertEqual(len(addon_ci.unexpected_log_records([log], [])), 3)
+
+    def test_runner_fails_on_an_unmatched_warning_in_serial_or_shard_logs(self) -> None:
+        warning = "2026-12-10 12:00:00,000 7 WARNING addon_ci odoo.addons.owned.models: owned warning\n"
+        summary = "2026-12-10 12:00:01,000 7 INFO addon_ci odoo.tests.stats: 0 failed, 0 error(s) of 2 tests\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            addon = root / "addons/owned"
+            addon.mkdir(parents=True)
+            (addon / "__manifest__.py").write_text("{}\n")
+            accept, reject = root / "accept", root / "reject"
+            accept.write_text("owned warning\n")
+            reject.write_text("# nothing accepted\n")
+
+            def docker_command(args: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(args, 0, ("owned" if "psql" in args else "20.0") if capture else "", "")
+
+            def run_process(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                if args[:2] == ["docker", "start"]:
+                    kwargs["stdout"].write(warning + summary if workers is None else "Completed post-install workers\n")
+                elif args[:2] == ["docker", "cp"]:
+                    shards = Path(args[3])
+                    (shards / "seed.log").write_text(summary)
+                    (shards / "0.log").write_text(warning)
+                    (shards / "counts.json").write_text('{"tests": 2}')
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with (
+                patch.object(addon_ci, "build_test_image"),
+                patch.object(addon_ci, "command", side_effect=docker_command),
+                patch.object(addon_ci, "copy_test_inputs"),
+                patch.object(addon_ci, "stage_parallel_tests"),
+                patch.object(addon_ci, "read_timing_history", return_value={}),
+                patch.object(subprocess, "run", side_effect=run_process),
+            ):
+                for workers in (None, 2):
+                    for ignore, passes in ((reject, False), (accept, True)):
+                        output = root / f"{workers}-{ignore.name}"
+                        with self.subTest(workers=workers, ignore=ignore.name):
+                            run = addon_ci.run_tests
+                            arguments = {"image": "fixture", "version": "20.0", "addons_root": addon.parent, "support_root": None}
+                            arguments |= {"tenant": None, "output": output, "timeout": 60, "parallel_workers": workers}
+                            if passes:
+                                run(**arguments, log_ignore=ignore)
+                            else:
+                                with self.assertRaisesRegex(ValueError, "1 WARNING or ERROR records"):
+                                    run(**arguments, log_ignore=ignore)
+                            evidence = json.loads((output / "result.json").read_text())
+                            self.assertEqual(evidence["unexpected_log_records"], 0 if passes else 1)

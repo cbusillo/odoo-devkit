@@ -120,6 +120,24 @@ on Chris-Studio; temporary build contexts stay beside that directory. The catalo
 Python requirement is installed before offline lock checks. This runner
 uses only throwaway containers, never an installed runtime or Client data.
 
+## Odoo log check
+
+A caller opts in by passing `--log-ignore <file>`, or the action's `log-ignore`
+input, naming a short ignore file in its own repository. After the tests pass,
+the runner reads `odoo.log` and every shard log. A WARNING, ERROR or CRITICAL
+record that no pattern matches fails the run. A record is its log line plus the
+lines that follow it, such as a traceback or SQL error. The runner prints those
+records and writes their count to `result.json` as `unexpected_log_records`.
+The file holds one Python regular expression per line, searched in each record.
+Blank lines and lines starting with `#` are skipped. Like OCA's
+`checklog-odoo`, it is for lines the repository cannot fix itself. A test that
+logs an error on purpose wraps that code in Odoo's `mute_logger`, and a warning
+the repository's code causes is fixed. Callers without an ignore file run
+without the check. The action input and the declared local command opt in
+separately, so a caller names the same file in both. The declared command runs
+from the devkit checkout, so it gives the file as an absolute path, for example
+`--log-ignore "$PWD/.github/odoo-log-ignore.txt"`.
+
 ## Declared local command
 
 Each caller retains its canonical runner invocation in `.github/github.json`
