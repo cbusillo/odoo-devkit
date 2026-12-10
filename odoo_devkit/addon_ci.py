@@ -34,6 +34,7 @@ DEVTOOLS_PORT_SKIP = re.compile(
     re.MULTILINE,
 )
 TEST_DATABASE = "addon_ci"
+OPTIONAL_ADDON_ROOTS = ("/opt/extra_addons", "/opt/enterprise")
 
 
 class TestCounts(TypedDict):
@@ -393,7 +394,8 @@ def run_tests(
                 "from odoo.tests.common import _find_executable; "
                 "subprocess.run([_find_executable(), '--version'], check=True, capture_output=True); "
                 "print('.'.join(map(str, odoo.release.version_info[:2]))); "
-                "import os; print(*filter(os.path.isdir, ['/opt/enterprise']))",
+                "import os; from odoo.tools.config import config; "
+                f"print(*(p for p in {OPTIONAL_ADDON_ROOTS} if os.path.isdir(p) and config._is_addons_path(p)))",
             ],
             capture=True,
         ).stdout.split()
@@ -433,8 +435,7 @@ def run_tests(
                 raise TimeoutError("Throwaway PostgreSQL did not become ready")
             time.sleep(1)
         inputs = [(addons_root, "/opt/project/addons")]
-        extra_addons = ["/opt/extra_addons"] if support_root is not None or devkit_checks else []
-        paths = ["/opt/project/addons", *extra_addons, *image_addon_roots, "/odoo/addons", "/odoo/odoo/addons"]
+        paths = ["/opt/project/addons", *OPTIONAL_ADDON_ROOTS, "/odoo/addons", "/odoo/odoo/addons"]
         paths.extend(sorted(set(external_paths)))
         python_paths = ["/odoo", "/opt/project/addons"]
         if tenant is not None:
@@ -450,6 +451,8 @@ def run_tests(
             inputs.append((ROOT / "tests/live_odoo/extra_addons", "/opt/extra_addons"))
             paths.append("/opt/extra_addons/ci_enterprise")
             python_paths.insert(0, "/volumes/scripts")
+        filled = {*image_addon_roots, *(destination for _, destination in inputs)}
+        paths = [path for path in paths if path not in OPTIONAL_ADDON_ROOTS or path in filled]
         mounts = [argument for _, destination in inputs for argument in ("--mount", f"type=volume,dst={destination},volume-nocopy")]
         program = ["/odoo/odoo-bin", image_tag]
         if parallel:
