@@ -122,8 +122,9 @@ def unexpected_log_records(logs: list[str], ignore: list[re.Pattern[str]]) -> li
     unexpected = []
     for log in logs:
         starts = list(LOG_RECORD.finditer(log))
-        for start, following in zip(starts, [*starts[1:], None], strict=True):
-            record = log[start.start() : following.start() if following else len(log)].rstrip("\n")
+        ends = [*(match.start() for match in starts[1:]), len(log)]
+        for start, end in zip(starts, ends, strict=True):
+            record = log[start.start() : end].rstrip("\n")
             if start["level"] in {"WARNING", "ERROR", "CRITICAL"} and not any(pattern.search(record) for pattern in ignore):
                 unexpected.append(record)
     return unexpected
