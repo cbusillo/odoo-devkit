@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from odoo_devkit import addon_ci
@@ -369,7 +370,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
             def docker_command(args: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(args, 0, ("owned" if "psql" in args else "20.0") if capture else "", "")
 
-            def run_process(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            def run_process(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
                 if args[:2] == ["docker", "start"]:
                     kwargs["stdout"].write(warning + summary if workers is None else "Completed post-install workers\n")
                 elif args[:2] == ["docker", "cp"]:
