@@ -488,7 +488,7 @@ def run_tests(
         test_command = [
             "docker",
             "create",
-            *(["--init"] if parallel else []),
+            "--init",
             "--name",
             test_container,
             "--network",
