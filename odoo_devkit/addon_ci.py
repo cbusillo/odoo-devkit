@@ -34,6 +34,7 @@ DEVTOOLS_PORT_SKIP = re.compile(
     re.MULTILINE,
 )
 TEST_DATABASE = "addon_ci"
+OPTIONAL_ADDON_ROOTS = ("/opt/extra_addons", "/opt/enterprise")
 
 
 class TestCounts(TypedDict):
@@ -376,7 +377,7 @@ def run_tests(
         result["test_image_id"] = command(
             ["docker", "image", "inspect", image_tag, "--format", "{{.Id}}"], capture=True
         ).stdout.strip()
-        actual_version = command(
+        actual_version, *image_addon_roots = command(
             [
                 "docker",
                 "run",
@@ -392,10 +393,12 @@ def run_tests(
                 "import odoo.release; import websocket; import subprocess; "
                 "from odoo.tests.common import _find_executable; "
                 "subprocess.run([_find_executable(), '--version'], check=True, capture_output=True); "
-                "print('.'.join(map(str, odoo.release.version_info[:2])))",
+                "print('.'.join(map(str, odoo.release.version_info[:2]))); "
+                "import os; from odoo.tools.config import config; "
+                f"print(*(p for p in {OPTIONAL_ADDON_ROOTS} if os.path.isdir(p) and config._is_addons_path(p)))",
             ],
             capture=True,
-        ).stdout.strip()
+        ).stdout.split()
         if not actual_version.startswith(version + ".") and actual_version != version:
             raise ValueError(f"Expected Odoo {version}, image has {actual_version}")
         command(["docker", "network", "create", "--internal", token])
@@ -432,7 +435,7 @@ def run_tests(
                 raise TimeoutError("Throwaway PostgreSQL did not become ready")
             time.sleep(1)
         inputs = [(addons_root, "/opt/project/addons")]
-        paths = ["/opt/project/addons", "/opt/extra_addons", "/opt/enterprise", "/odoo/addons", "/odoo/odoo/addons"]
+        paths = ["/opt/project/addons", *OPTIONAL_ADDON_ROOTS, "/odoo/addons", "/odoo/odoo/addons"]
         paths.extend(sorted(set(external_paths)))
         python_paths = ["/odoo", "/opt/project/addons"]
         if tenant is not None:
@@ -448,6 +451,8 @@ def run_tests(
             inputs.append((ROOT / "tests/live_odoo/extra_addons", "/opt/extra_addons"))
             paths.append("/opt/extra_addons/ci_enterprise")
             python_paths.insert(0, "/volumes/scripts")
+        filled = {*image_addon_roots, *(destination for _, destination in inputs)}
+        paths = [path for path in paths if path not in OPTIONAL_ADDON_ROOTS or path in filled]
         mounts = [argument for _, destination in inputs for argument in ("--mount", f"type=volume,dst={destination},volume-nocopy")]
         program = ["/odoo/odoo-bin", image_tag]
         if parallel:
@@ -470,6 +475,8 @@ def run_tests(
             "PLATFORM_INSTANCE=local",
             "--env",
             "ODOO_BROWSER_BIN=/usr/local/bin/chromium-playwright",
+            "--env",
+            f"ODOO_ADDONS_PATH={','.join(paths)}",
             "--entrypoint",
             *program,
             "--db_host",
@@ -482,8 +489,6 @@ def run_tests(
             ",".join(paths),
             "--data-dir",
             "/tmp/odoo-data",
-            "--without-demo",
-            "all",
             "--init",
             ",".join(result["install_addons"]),
             "--test-enable",

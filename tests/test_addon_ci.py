@@ -232,13 +232,15 @@ odoo_version="20.0"
 addons_path=[]
 contexts.fixture={install_modules=["declared", "native_startup"],instances={local={install_modules_add=["optional"]}}}
 """)
+            image_addon_roots = ["/opt/enterprise"]
             requested = {"owned_one", "owned_two", "declared", "native_startup", "launchplane_settings", "disable_odoo_online"}
             installed = requested | {"transitive_support"}
 
             def docker_command(args: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
                 if args[:2] == ["docker", "exec"] and args[3] == "psql":
                     return subprocess.CompletedProcess(args, 0, "\n".join(sorted(installed)), "")
-                return subprocess.CompletedProcess(args, 0, "20.0" if capture else "", "")
+                probe = " ".join(["20.0", *image_addon_roots]) if "/venv/bin/python" in args else "20.0"
+                return subprocess.CompletedProcess(args, 0, probe if capture else "", "")
 
             def run_fixture(*, workers: int | None = None) -> None:
                 addon_ci.run_tests(
@@ -265,9 +267,16 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 self.assertEqual(set(invocation[invocation.index("--init") + 1].split(",")), requested)
                 self.assertEqual(set(invocation[invocation.index("--test-tags") + 1].split(",")), {"/owned_one", "/owned_two"})
                 self.assertIn((support, "/opt/extra_addons"), copy.call_args.args[0])
+                addons_path = invocation[invocation.index("--addons-path") + 1]
+                self.assertEqual(
+                    addons_path.split(","),
+                    ["/opt/project/addons", "/opt/extra_addons", "/opt/enterprise", "/odoo/addons", "/odoo/odoo/addons"],
+                )
+                self.assertIn(f"ODOO_ADDONS_PATH={addons_path}", invocation)
                 evidence = json.loads((root / "results/result.json").read_text())
                 self.assertEqual(set(evidence["installed_addons"]), installed)
 
+                image_addon_roots.clear()
                 with (
                     patch.object(addon_ci, "stage_parallel_tests", side_effect=RuntimeError("captured parallel staging")) as stage,
                     self.assertRaisesRegex(RuntimeError, "captured parallel staging"),
@@ -277,6 +286,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                     call.args[0] for call in reversed(command_mock.call_args_list) if call.args[0][:2] == ["docker", "create"]
                 )
                 self.assertIn("addon_shards.runner", invocation)
+                self.assertNotIn("/opt/enterprise", invocation[invocation.index("--addons-path") + 1].split(","))
                 self.assertIn("--init", invocation[: invocation.index("--entrypoint")])
                 self.assertEqual(stage.call_args.args[0], 4)
 
