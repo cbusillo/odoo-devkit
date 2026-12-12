@@ -22,7 +22,6 @@ from pathlib import Path
 from unittest import mock
 
 from test_image_environment import built_image
-from test_upgrade_paths import HELPERS
 
 from odoo_devkit import artifact_inputs, local_runtime
 from odoo_devkit.base_python import BasePythonCatalog
@@ -1404,11 +1403,7 @@ homepage = true
             (root / "runtime-repo/docker/artifact.Dockerfile").write_text("FROM scratch\n")
             self._configure_publish_runtime_payload(
                 instance="local",
-                environment={
-                    "GITHUB_TOKEN": "",
-                    "OPENUPGRADE_ENABLED": "True",
-                    "OPENUPGRADE_ADDON_REPOSITORY": "example/OpenUpgrade@migration",
-                },
+                environment={"GITHUB_TOKEN": ""},
             )
             tenant_root = manifest.tenant_repo.resolve_path(manifest_directory=manifest.manifest_directory)
             assert manifest.runtime_repo is not None
@@ -1417,7 +1412,7 @@ homepage = true
             (tenant_root / "artifact-inputs.toml").write_text(
                 'schema_version = 1\nsources = [{ repository = "example/addons", selector = "main" }]\n'
             )
-            resolved_sources = {"example/addons": "3" * 40, "example/OpenUpgrade": "4" * 40}
+            resolved_sources = {"example/addons": "3" * 40}
             nested = tenant_root / "addons/opw_custom/static/src/shared/file.js"
             nested.parent.mkdir(parents=True)
             nested.write_text("export default 1;\n")
@@ -1432,13 +1427,7 @@ homepage = true
                 subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True)
             (tenant_root / "addons/shared").symlink_to(root / "absent-shared", target_is_directory=True)
             (runtime_root / "platform/stack.toml").write_text(
-                "\n".join(
-                    'OPENUPGRADE_ADDON_REPOSITORY = "example/OpenUpgrade@migration"'
-                    if line.startswith("OPENUPGRADE_ADDON_REPOSITORY =")
-                    else line
-                    for line in (Path(__file__).resolve().parents[1] / "platform/stack.toml").read_text().splitlines()
-                )
-                + "\n"
+                (Path(__file__).resolve().parents[1] / "platform/stack.toml").read_text()
             )
             source_lock = (tenant_root / "uv.lock").read_bytes()
             catalogs = tuple(
@@ -1462,9 +1451,6 @@ homepage = true
                 self.assertEqual(
                     build["args"]["ODOO_ADDON_REPOSITORIES"].split(","),
                     [f"{repository}@{commit}" for repository, commit in resolved_sources.items()],
-                )
-                self.assertEqual(
-                    build["args"]["OPENUPGRADE_ADDON_REPOSITORY"], f"example/OpenUpgrade@{resolved_sources['example/OpenUpgrade']}"
                 )
                 self.assertNotIn("GITHUB_TOKEN", build["args"])
                 values = local_runtime.parse_env_file(runtime_values_path)
@@ -2573,7 +2559,7 @@ sources = [
                 .replace(
                     'install_modules = ["opw_custom"]',
                     """install_modules = ["opw_custom"]
-runtime_env = { ODOO_VERSION = "18.0", ODOO_BASE_RUNTIME_IMAGE = "ghcr.io/example/runtime:18.0-runtime", ODOO_BASE_DEVTOOLS_IMAGE = "ghcr.io/example/devtools:18.0-devtools", ODOO_ADDON_REPOSITORIES = "example/stale-addon@main", OPENUPGRADE_ADDON_REPOSITORY = "example/stale-openupgrade@main", OPENUPGRADELIB_INSTALL_SPEC = "example-stale-spec", ODOO_PYTHON_SYNC_SKIP_ADDONS = "stale_skip", ODOO_MASTER_PASSWORD = "stack-private-value" }""",
+runtime_env = { ODOO_VERSION = "18.0", ODOO_BASE_RUNTIME_IMAGE = "ghcr.io/example/runtime:18.0-runtime", ODOO_BASE_DEVTOOLS_IMAGE = "ghcr.io/example/devtools:18.0-devtools", ODOO_ADDON_REPOSITORIES = "example/stale-addon@main", OPENUPGRADELIB_INSTALL_SPEC = "example-stale-spec", ODOO_PYTHON_SYNC_SKIP_ADDONS = "stale_skip", ODOO_MASTER_PASSWORD = "stack-private-value" }""",
                 )
                 .replace(
                     "[contexts.opw.instances.local]",
@@ -2599,7 +2585,6 @@ runtime_env = { ODOO_VERSION = "18.0", ODOO_BASE_RUNTIME_IMAGE = "ghcr.io/exampl
                     "ODOO_BASE_RUNTIME_IMAGE": "ghcr.io/example/runtime:20.0-runtime",
                     "ODOO_BASE_DEVTOOLS_IMAGE": "ghcr.io/example/devtools:20.0-devtools",
                     "ODOO_ADDON_REPOSITORIES": "cbusillo/disable_odoo_online@411f6b8e85cac72dc7aa2e2dc5540001043c327d",
-                    "OPENUPGRADE_ADDON_REPOSITORY": "OCA/OpenUpgrade@411f6b8e85cac72dc7aa2e2dc5540001043c327d",
                     "OPENUPGRADELIB_INSTALL_SPEC": "git+https://github.com/OCA/openupgradelib.git@89e649728027a8ab656b3aa4be18f4bd364db417",
                     "ODOO_PYTHON_SYNC_SKIP_ADDONS": "",
                 },
@@ -2662,7 +2647,6 @@ runtime_env = { ODOO_VERSION = "18.0", ODOO_BASE_RUNTIME_IMAGE = "ghcr.io/exampl
                 f"ODOO_VERSION={manifest.build.odoo_version}",
                 "ODOO_BASE_RUNTIME_IMAGE=ghcr.io/example/runtime@sha256:" + "2" * 64,
                 "ODOO_BASE_DEVTOOLS_IMAGE=ghcr.io/example/devtools@sha256:" + "3" * 64,
-                "OPENUPGRADE_ADDON_REPOSITORY=OCA/OpenUpgrade@411f6b8e85cac72dc7aa2e2dc5540001043c327d",
             }
             self.assertTrue(expected_build_args.issubset(set(captured_build_args)))
             self.assertFalse(any(argument.startswith("OPENUPGRADELIB_INSTALL_SPEC=") for argument in captured_build_args))
@@ -2846,78 +2830,24 @@ base_devtools_image = "ghcr.io/example/manifest:19.0-devtools"
             ),
         )
 
-    def _prepare_upgrade_source_artifact(self, root: Path) -> tuple[WorkspaceManifest, str]:
-        manifest, _ = self._prepare_artifact_check(root)
-        runtime = root / "runtime-repo"
-        repository, installed_ref = HELPERS["UPGRADE_UTIL_SOURCE"].split("@")
-        runtime_ref = hashlib.sha256(b"different qualified runtime source").hexdigest()[: len(installed_ref)]
-        runtime_source = repository + "@" + runtime_ref
-        (runtime / "docker/scripts/odoo_upgrade_paths.py").write_text("UPGRADE_UTIL_SOURCE = " + repr(runtime_source))
-        manifest.manifest_path.write_text(
-            manifest.manifest_path.read_text().replace('odoo_version = "19.0"', 'odoo_version = "20.0"')
-        )
-        (root / "tenant-repo/artifact-inputs.toml").write_text(
-            'schema_version = 1\nsources = [{ repository = "example/addon", selector = "main" }]\n'
-        )
-        self._configure_publish_runtime_payload(
-            instance="local", environment={"ODOO_ADDON_REPOSITORIES": "example/stale-addon@" + "5" * 40}
-        )
-        return load_workspace_manifest(manifest.manifest_path), runtime_source
-
-    def test_native_upgrade_source_survives_final_publish_and_check_inputs(self) -> None:
-        for mode, series, has_helper in (
-            ("publish", "20.0", True),
-            ("check", "20.0", True),
-            ("publish-empty", "20.0", True),
-            ("publish-restated", "20.0", True),
-            ("publish-ignored", "20.0", True),
-            ("publish", "19.0", True),
-            ("publish", "20.0", False),
-        ):
-            with self.subTest(mode=mode, series=series, has_helper=has_helper), tempfile.TemporaryDirectory() as directory:
+    def test_publish_and_check_build_the_selected_addon_source_at_one_commit(self) -> None:
+        for mode in ("publish", "check"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                manifest, runtime_source = self._prepare_upgrade_source_artifact(root)
+                manifest, _ = self._prepare_artifact_check(root)
                 runtime = root / "runtime-repo"
                 tenant = root / "tenant-repo"
-                source_repository, runtime_ref = runtime_source.split("@")
-                expected_sources = {("example/addon", "6" * 40)}
-                if mode == "publish-empty":
-                    (tenant / "artifact-inputs.toml").write_text("schema_version = 1\nsources = []\n")
-                    stack_path = runtime / "platform/stack.toml"
-                    stack_path.write_text(
-                        stack_path.read_text().replace("required_env_keys = [", 'required_env_keys = ["ODOO_ADDON_REPOSITORIES", ')
-                    )
-                    expected_sources.clear()
-                elif mode == "publish-restated":
-                    (tenant / "artifact-inputs.toml").write_text(
-                        'schema_version = 1\nsources = [{ repository = "example/addon", selector = "main" },'
-                        f'{{ repository = "{source_repository}", exact_ref = "{runtime_ref}" }}]\n'
-                    )
-                    self._configure_publish_runtime_payload(
-                        instance="local", environment={"OPENUPGRADE_ADDON_REPOSITORY": runtime_source}
-                    )
-                if mode != "publish-restated":
-                    self._configure_publish_runtime_payload(
-                        instance="local",
-                        odoo_version="20.0" if series == "19.0" else "19.0",
-                        environment={
-                            "ODOO_ADDON_REPOSITORIES": "ignored-legacy-source"
-                            if mode == "publish-ignored"
-                            else "example/stale-addon@" + "5" * 40
-                        },
-                    )
-                manifest.manifest_path.write_text(
-                    manifest.manifest_path.read_text().replace('odoo_version = "20.0"', f'odoo_version = "{series}"')
+                (tenant / "artifact-inputs.toml").write_text(
+                    'schema_version = 1\nsources = [{ repository = "example/addon", selector = "main" }]\n'
                 )
-                manifest = load_workspace_manifest(manifest.manifest_path)
-                if not has_helper:
-                    (runtime / "docker/scripts/odoo_upgrade_paths.py").unlink()
+                self._configure_publish_runtime_payload(
+                    instance="local", environment={"ODOO_ADDON_REPOSITORIES": "example/stale-addon@" + "5" * 40}
+                )
+                expected_sources = {("example/addon", "6" * 40)}
                 for repository in (runtime, tenant):
                     subprocess.run(["git", "add", "."], cwd=repository, check=True, capture_output=True)
                     subprocess.run(["git", "commit", "--allow-empty", "-qm", "selected inputs"], cwd=repository, check=True)
                 runtime_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runtime, text=True).strip()
-                if series == "20.0" and has_helper:
-                    expected_sources.add((source_repository, runtime_ref))
                 planned_sources: list[tuple[str, str]] = []
 
                 def execute(
@@ -2944,8 +2874,7 @@ base_devtools_image = "ghcr.io/example/manifest:19.0-devtools"
                     else:
                         self._write_artifact_build_outputs_for_command(command)
                         return
-                    for source_key in local_runtime.ARTIFACT_SOURCE_ENV_KEYS:
-                        sources.extend(local_runtime.parse_artifact_source_repository_entries(arguments.get(source_key, "")))
+                    sources.extend(local_runtime.parse_artifact_source_repository_entries(arguments["ODOO_ADDON_REPOSITORIES"]))
                     inventory = json.loads((context / "release-inventory-inputs.json").read_text())
                     self.assertEqual(
                         {
@@ -2991,122 +2920,6 @@ base_devtools_image = "ghcr.io/example/manifest:19.0-devtools"
                 addon_sources = payload["addon_sources"]
                 assert isinstance(addon_sources, list)
                 self.assertEqual({(source["repository"], source["ref"]) for source in addon_sources}, expected_sources)
-
-    def test_native_upgrade_source_conflicts_refuse_before_publish_effects(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            manifest, runtime_source = self._prepare_upgrade_source_artifact(root)
-            source_repository, _ = runtime_source.split("@")
-            wrong_source = source_repository + "@" + "7" * 40
-            inputs_path = root / "tenant-repo/artifact-inputs.toml"
-            stack_path = root / "runtime-repo/platform/stack.toml"
-            stack_source = stack_path.read_text()
-            for environment, sources, stack_sources in (
-                ({}, [wrong_source], ""),
-                ({"ODOO_ADDON_REPOSITORIES": wrong_source}, [], ""),
-                ({"ODOO_ADDON_REPOSITORIES": runtime_source + "," + wrong_source}, None, ""),
-                ({}, None, runtime_source + "\n" + wrong_source),
-                ({"OPENUPGRADE_ADDON_REPOSITORY": wrong_source}, [], ""),
-                ({}, [source_repository.upper() + ".git@" + "7" * 40], ""),
-                ({"ODOO_ADDON_REPOSITORIES": source_repository + "@master"}, [], ""),
-                ({"ODOO_ADDON_REPOSITORIES": "ignored-legacy-source," + wrong_source}, [], ""),
-                ({"ODOO_ADDON_REPOSITORIES": source_repository}, [], ""),
-                ({}, ["https://github.com/" + source_repository.upper() + ".GIT@" + "7" * 40], ""),
-                ({"ODOO_ADDON_REPOSITORIES": runtime_source}, [], wrong_source),
-            ):
-                with self.subTest(environment=environment, sources=sources, stack_sources=stack_sources):
-                    stack_path.write_text(stack_source + "\n[runtime_env]\nODOO_ADDON_REPOSITORIES = " + json.dumps(stack_sources))
-                    if sources is None:
-                        inputs_path.unlink(missing_ok=True)
-                    else:
-                        inputs_path.write_text(
-                            "schema_version = 1\nsources = ["
-                            + ",".join(
-                                f'{{ repository = "{repository}", exact_ref = "{ref}" }}'
-                                for repository, ref in (source.split("@") for source in sources)
-                            )
-                            + "]\n"
-                        )
-                    self._configure_publish_runtime_payload(instance="local", environment=environment)
-                    with (
-                        mock.patch(
-                            "odoo_devkit.local_runtime.resolve_artifact_runtime_source_repository_refs",
-                            side_effect=AssertionError("source resolution reached"),
-                        ) as resolve_refs,
-                        mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images") as registry,
-                        mock.patch("odoo_devkit.local_runtime.stage_artifact_build_context") as stage,
-                        mock.patch("odoo_devkit.local_runtime.run_command") as command,
-                    ):
-                        with self.assertRaisesRegex(ValueError, "exact official Odoo upgrade source"):
-                            run_native_runtime_publish(
-                                manifest=manifest,
-                                image_repository="ghcr.io/example/artifact",
-                                image_tag="candidate",
-                                output_file=None,
-                                no_cache=False,
-                            )
-                    for effect in (resolve_refs, registry, stage, command):
-                        effect.assert_not_called()
-
-    def test_native_upgrade_source_local_build_preserves_source_precedence(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            manifest, runtime_source = self._prepare_upgrade_source_artifact(root)
-            runtime = root / "runtime-repo"
-            tenant_source = "example/addon@" + "8" * 40
-            self._configure_publish_runtime_payload(
-                instance="local",
-                environment={
-                    "ODOO_ADDON_REPOSITORIES": tenant_source,
-                    "OPENUPGRADE_ADDON_REPOSITORY": runtime_source,
-                },
-            )
-            planned_sources: list[tuple[str, str]] = []
-
-            def execute(*, command: list[str], **_kwargs: object) -> None:
-                context = Path(command[-2]).parent
-                arguments = json.loads((context / "compose.json").read_text())["services"]["web"]["build"]["args"]
-                planned_sources.extend(local_runtime.parse_artifact_source_repository_entries(arguments["ODOO_ADDON_REPOSITORIES"]))
-
-            with (
-                mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"),
-                mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value="sha256:" + "2" * 64),
-                mock.patch("odoo_devkit.local_runtime.resolve_gh_auth_token", return_value=None),
-                mock.patch("odoo_devkit.local_runtime.resolve_source_repository_ref_to_git_sha", return_value="6" * 40),
-                mock.patch("odoo_devkit.local_runtime.run_command", side_effect=execute),
-            ):
-                run_native_runtime_build(manifest=manifest, no_cache=False)
-            expected_sources = [tuple(source.split("@")) for source in (tenant_source, runtime_source)]
-            self.assertCountEqual(planned_sources, expected_sources)
-            environment = local_runtime.parse_env_file(runtime / ".platform/env/opw.local.env")
-            self.assertCountEqual(
-                local_runtime.parse_artifact_source_repository_entries(environment["ODOO_ADDON_REPOSITORIES"]), expected_sources
-            )
-
-    def test_native_upgrade_source_malformed_runtime_helper_refuses_before_resolution(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            manifest, runtime_source = self._prepare_upgrade_source_artifact(root)
-            helper = root / "runtime-repo/docker/scripts/odoo_upgrade_paths.py"
-            for declaration in (
-                "UPGRADE_UTIL_SOURCE = None",
-                "UPGRADE_UTIL_SOURCE = ''",
-                "OTHER_SOURCE = " + repr(runtime_source),
-                "UPGRADE_UTIL_SOURCE = 'odoo/upgrade-util@master'",
-                "UPGRADE_UTIL_SOURCE = 'example/other@" + "9" * 40 + "'",
-            ):
-                with self.subTest(declaration=declaration):
-                    helper.write_text(declaration)
-                    with mock.patch("odoo_devkit.local_runtime.resolve_artifact_runtime_source_repository_refs") as resolve_refs:
-                        with self.assertRaisesRegex(ValueError, "invalid official Odoo upgrade source"):
-                            run_native_runtime_publish(
-                                manifest=manifest,
-                                image_repository="ghcr.io/example/artifact",
-                                image_tag="candidate",
-                                output_file=None,
-                                no_cache=False,
-                            )
-                    resolve_refs.assert_not_called()
 
     def test_manifest_repository_must_be_an_owner_name_slug(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -3425,32 +3238,6 @@ sources = [
             self.assertTrue(any("/odoo/odoo-bin" in command for command in commands))
             self.assertTrue(any(command[-4:] == ["up", "-d", "--no-build", "web"] for command in commands))
 
-    def test_native_runtime_workflow_runs_openupgrade_natively(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            temp_root = Path(temporary_directory)
-            tenant_repo_path = temp_root / "tenant-repo"
-            runtime_repo_path = temp_root / "runtime-repo"
-            tenant_repo_path.mkdir(parents=True, exist_ok=True)
-            self._write_runtime_repo(runtime_repo_path)
-            manifest_path = self._write_manifest(tenant_repo_path=tenant_repo_path, runtime_repo_path=runtime_repo_path)
-            manifest = load_workspace_manifest(manifest_path)
-            with contextlib.redirect_stdout(io.StringIO()):
-                run_native_runtime_select(manifest=manifest)
-
-            with mock.patch("odoo_devkit.local_runtime.subprocess.run") as run_mock:
-                run_mock.return_value = mock.Mock(returncode=0)
-                with contextlib.redirect_stdout(io.StringIO()):
-                    exit_code = run_native_runtime_workflow(manifest=manifest, workflow="openupgrade")
-
-            self.assertEqual(exit_code, 0)
-            commands = [call.kwargs.get("args", call.args[0]) for call in run_mock.call_args_list]
-            for command in commands:
-                if "up" in command:
-                    self.assertIn("--no-build", command)
-            self.assertTrue(any(command[-4:] == ["up", "-d", "--no-build", "script-runner"] for command in commands))
-            self.assertTrue(any("/volumes/scripts/run_openupgrade.py" in command for command in commands))
-            self.assertTrue(any(command[-4:] == ["up", "-d", "--no-build", "web"] for command in commands))
-
     def test_native_runtime_workflow_runs_update_natively_for_local_instance(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             temp_root = Path(temporary_directory)
@@ -3577,7 +3364,6 @@ sources = [
                     DATA_WORKFLOW_SSH_DIR="${ODEV_PATH_ROOT:-~}/.ssh",
                     DATA_WORKFLOW_SSH_KEY="$ODEV_EXPANSION-key",
                     ODOO_UPSTREAM_FILESTORE_PATH="${DATA_WORKFLOW_SSH_DIR}/filestore",
-                    ODOO_MIGRATION_DIAGNOSTIC_REPORT="/workspace/shared/diagnostic20.jsonl",
                 )
                 payload = json.dumps({"context": "opw", "instance": "local", "environment": environment})
                 successful_run = self._runtime_data_workflow_side_effect()
@@ -3622,7 +3408,6 @@ sources = [
 
                 workflow_call = next(call for call in run_mock.call_args_list if local_runtime.DATA_WORKFLOW_SCRIPT in call.args[0])
                 forwarded = workflow_call.kwargs["env"]
-                self.assertEqual(forwarded["ODOO_MIGRATION_DIAGNOSTIC_REPORT"], environment["ODOO_MIGRATION_DIAGNOSTIC_REPORT"])
                 for key in (
                     "ODOO_DB_PASSWORD",
                     "ODOO_ADMIN_PASSWORD",
@@ -3654,7 +3439,7 @@ sources = [
                     "DATA_WORKFLOW_SSH_KEY": "${DATA_WORKFLOW_SSH_DIR}/id",
                     "ODOO_UPSTREAM_FILESTORE_PATH": "$ODOO_DB_PASSWORD/files",
                     "ODOO_DATA_WORKFLOW_LOCK_FILE": "$ODEV_EXTERNAL_PATH/lock",
-                    "OPENUPGRADE_SCRIPTS_PATH": "${ODEV_ABSENT_PATH:-~}/scripts",
+                    "ODOO_ADDONS_PATH": "${ODEV_ABSENT_PATH:-~}/addons",
                     "ENV_OVERRIDE_COPY": "${ODOO_KEY}",
                 }
             )
@@ -3662,7 +3447,7 @@ sources = [
         self.assertEqual(values["DATA_WORKFLOW_SSH_KEY"], literal + "/keys/id")
         self.assertEqual(values["ODOO_UPSTREAM_FILESTORE_PATH"], literal + "/files")
         self.assertEqual(values["ODOO_DATA_WORKFLOW_LOCK_FILE"], literal + "/lock")
-        self.assertEqual(values["OPENUPGRADE_SCRIPTS_PATH"], str(Path.home() / "scripts"))
+        self.assertEqual(values["ODOO_ADDONS_PATH"], str(Path.home() / "addons"))
         self.assertEqual(values["ENV_OVERRIDE_COPY"], "${ODOO_KEY}")
 
     def test_data_workflow_rejects_invalid_mount_before_commands_and_runner_failure_before_exec(self) -> None:
@@ -3715,14 +3500,9 @@ sources = [
         self.assertNotIn("synthetic-secret", str(error.exception))
 
     def test_native_runtime_data_workflows_report_failures_without_restarting_web(self) -> None:
-        cases = (
-            (workflow, stage, code)
-            for workflow in ("restore", "openupgrade")
-            for stage, code in (("stop", 2), ("operation", 1), ("operation", 10), ("restart", 3))
-        )
-        for workflow, failure_stage, failure_code in cases:
+        for failure_stage, failure_code in (("stop", 2), ("operation", 1), ("operation", 10), ("restart", 3)):
             with (
-                self.subTest(workflow=workflow, stage=failure_stage, code=failure_code),
+                self.subTest(stage=failure_stage, code=failure_code),
                 tempfile.TemporaryDirectory() as temporary_directory,
             ):
                 temp_root = Path(temporary_directory)
@@ -3747,13 +3527,7 @@ sources = [
                 ) -> mock.Mock:
                     failing = (
                         (stage_to_fail == "stop" and command[-2:] == ["stop", "web"])
-                        or (
-                            stage_to_fail == "operation"
-                            and any(
-                                script in command
-                                for script in (local_runtime.DATA_WORKFLOW_SCRIPT, "/volumes/scripts/run_openupgrade.py")
-                            )
-                        )
+                        or (stage_to_fail == "operation" and local_runtime.DATA_WORKFLOW_SCRIPT in command)
                         or (stage_to_fail == "restart" and "up" in command and command[-1] == "web")
                     )
                     return mock.Mock(returncode=error_code) if failing else on_success(command, **kwargs)
@@ -3768,10 +3542,7 @@ sources = [
                         contextlib.redirect_stdout(io.StringIO()),
                         self.assertRaisesRegex(ValueError, f"Command failed \\({failure_code}\\)") as failure,
                     ):
-                        if workflow == "restore":
-                            run_native_runtime_restore(manifest=manifest)
-                        else:
-                            run_native_runtime_workflow(manifest=manifest, workflow=workflow)
+                        run_native_runtime_restore(manifest=manifest)
                 if failure_stage == "operation":
                     self.assertIn("Web remains stopped", str(failure.exception))
                     self.assertIn("rerun the same local workflow", str(failure.exception))
@@ -3780,13 +3551,7 @@ sources = [
                     self.assertIn("platform runtime up", str(failure.exception))
                 commands = [call.args[0] for call in run_mock.call_args_list]
                 if failure_stage == "stop":
-                    self.assertFalse(
-                        any(
-                            script in command
-                            for command in commands
-                            for script in (local_runtime.DATA_WORKFLOW_SCRIPT, "/volumes/scripts/run_openupgrade.py")
-                        )
-                    )
+                    self.assertFalse(any(local_runtime.DATA_WORKFLOW_SCRIPT in command for command in commands))
                 if failure_stage != "restart":
                     self.assertFalse(any("up" in command and command[-1] == "web" for command in commands))
 
@@ -4476,27 +4241,9 @@ sources = [
             with self.assertRaisesRegex(ValueError, "requires --instance local"):
                 run_native_runtime_workflow(manifest=manifest, workflow="init")
 
-    def test_native_runtime_workflow_rejects_non_local_openupgrade(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            temp_root = Path(temporary_directory)
-            tenant_repo_path = temp_root / "tenant-repo"
-            runtime_repo_path = temp_root / "runtime-repo"
-            tenant_repo_path.mkdir(parents=True, exist_ok=True)
-            runtime_repo_path.mkdir(parents=True, exist_ok=True)
-            manifest_path = self._write_manifest(
-                tenant_repo_path=tenant_repo_path,
-                runtime_repo_path=runtime_repo_path,
-                instance_name="testing",
-            )
-            manifest = load_workspace_manifest(manifest_path)
-
-            with self.assertRaisesRegex(ValueError, "requires --instance local"):
-                run_native_runtime_workflow(manifest=manifest, workflow="openupgrade")
-
     def test_cli_runtime_workflow_rejects_non_local_mutations(self) -> None:
         workflow_cases = (
             ("init", "dev"),
-            ("openupgrade", "testing"),
             ("bootstrap", "prod"),
             ("update", "testing"),
         )

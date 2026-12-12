@@ -149,17 +149,15 @@ Current runtime ownership is intentionally narrow and explicit:
   owned by `odoo-devkit` itself:
   `select`, `build`, `publish`, `up`, `down`, `inspect`, `logs`, `psql`,
   `odoo-shell`, `restore`,
-  `workflow bootstrap`, `workflow init`, `workflow update`, and
-  `workflow openupgrade`.
+  `workflow bootstrap`, `workflow init`, and `workflow update`.
 - Non-local runtime mutation is not a devkit command surface. Stable remote
   lanes (`testing`, `prod`) route through Launchplane service APIs, operator UI,
   or reusable Launchplane workflows. PR preview lifecycle also stays outside
   `platform runtime`.
 - Release actions such as ship, promote, and gate execution belong in
   `launchplane`, not under `platform runtime`.
-- non-local `workflow init` and `workflow openupgrade` remain local-only and
-  fail closed with an explicit `--instance local` requirement instead of
-  falling through to an implicit remote path.
+- non-local `workflow init` remains local-only and fails closed with an
+  explicit `--instance local` requirement instead of falling through to an implicit remote path.
 
 ## Runtime Contract Notes
 
@@ -167,8 +165,6 @@ Current runtime ownership is intentionally narrow and explicit:
   SQL credential boundary before the first Odoo registry or module hook. See
   [the data-workflow contract](docs/tooling/workspace-cli.md) for managed
   overrides, lane handling and failure behavior.
-- For tenant-selected post-deploy major upgrades, see the
-  [conversion inputs and outcomes](docs/tooling/release-maintenance.md#one-time-major-version-conversion).
 - The startup wrapper maps explicitly supplied `ODOO_SMTP_SERVER`,
   `ODOO_SMTP_PORT`, `ODOO_SMTP_USER`, `ODOO_SMTP_PASSWORD`, `ODOO_SMTP_SSL`,
   `ODOO_EMAIL_FROM`, and `ODOO_FROM_FILTER` to Odoo's native mail options.

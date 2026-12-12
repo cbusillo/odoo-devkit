@@ -2,7 +2,6 @@
 ARG ODOO_BASE_RUNTIME_IMAGE
 ARG ODOO_BASE_DEVTOOLS_IMAGE
 ARG ODOO_ADDON_REPOSITORIES
-ARG OPENUPGRADE_ADDON_REPOSITORY
 
 FROM scratch AS project-payload
 COPY /platform/config /payload/volumes/config
@@ -13,7 +12,6 @@ COPY /project /payload/opt/project
 
 FROM ${ODOO_BASE_RUNTIME_IMAGE} AS addon-sources
 ARG ODOO_ADDON_REPOSITORIES
-ARG OPENUPGRADE_ADDON_REPOSITORY
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN --mount=type=secret,id=github_token \
@@ -23,7 +21,6 @@ RUN --mount=type=secret,id=github_token \
 
 FROM ${ODOO_BASE_RUNTIME_IMAGE} AS base-runtime
 ARG ODOO_ADDON_REPOSITORIES
-ARG OPENUPGRADE_ADDON_REPOSITORY
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -40,7 +37,6 @@ RUN mkdir -p /volumes /opt/project \
 
 FROM ${ODOO_BASE_DEVTOOLS_IMAGE} AS base-devtools
 ARG ODOO_ADDON_REPOSITORIES
-ARG OPENUPGRADE_ADDON_REPOSITORY
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

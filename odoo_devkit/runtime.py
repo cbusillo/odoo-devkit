@@ -16,7 +16,6 @@ from .local_runtime import (
     run_bootstrap_workflow,
     run_init_workflow,
     run_odoo_shell_command,
-    run_openupgrade_workflow,
     run_psql_command,
     run_restore_workflow,
     run_update_workflow,
@@ -26,7 +25,7 @@ from .local_runtime import (
 )
 from .manifest import WorkspaceManifest
 
-LOCAL_ONLY_NATIVE_WORKFLOWS = frozenset({"init", "openupgrade"})
+LOCAL_ONLY_NATIVE_WORKFLOWS = frozenset({"init"})
 NATIVE_RUNTIME_WORKFLOWS = LOCAL_ONLY_NATIVE_WORKFLOWS | frozenset({"bootstrap", "update"})
 LAUNCHPLANE_REMOTE_RUNTIME_GUIDANCE = (
     "Non-local Odoo runtime mutation belongs in Launchplane. "
@@ -334,11 +333,6 @@ def run_native_runtime_workflow(*, manifest: WorkspaceManifest, workflow: str) -
             run_update_workflow(manifest=manifest, runtime_repo_path=runtime_repo_path)
             print(f"update={manifest.runtime.context}-{manifest.runtime.instance}")
             print("workflow=update")
-            return 0
-        if normalized_workflow == "openupgrade":
-            run_openupgrade_workflow(manifest=manifest, runtime_repo_path=runtime_repo_path)
-            print(f"openupgrade={manifest.runtime.context}-{manifest.runtime.instance}")
-            print("workflow=openupgrade")
             return 0
     except RuntimeCommandError as error:
         raise ValueError(str(error)) from error

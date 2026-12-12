@@ -2,7 +2,6 @@
 ARG ODOO_BASE_RUNTIME_IMAGE
 ARG ODOO_BASE_DEVTOOLS_IMAGE
 ARG ODOO_ADDON_REPOSITORIES
-ARG OPENUPGRADE_ADDON_REPOSITORY
 ARG ODOO_PYTHON_SYNC_SKIP_ADDONS
 
 FROM scratch AS project-payload
@@ -14,21 +13,17 @@ COPY /addons /payload/opt/project/addons
 
 FROM ${ODOO_BASE_RUNTIME_IMAGE} AS addon-sources
 ARG ODOO_ADDON_REPOSITORIES
-ARG OPENUPGRADE_ADDON_REPOSITORY
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN --mount=type=secret,id=github_token \
     rm -rf /opt/extra_addons \
     && mkdir -p /opt/extra_addons \
-    && repositories="${ODOO_ADDON_REPOSITORIES}" \
-    && if [[ -n "${OPENUPGRADE_ADDON_REPOSITORY}" ]]; then repositories="${repositories:+${repositories},}${OPENUPGRADE_ADDON_REPOSITORY}"; fi \
     && GITHUB_TOKEN="$(cat /run/secrets/github_token 2>/dev/null || true)" \
-       ODOO_ADDON_REPOSITORIES="${repositories}" \
+       ODOO_ADDON_REPOSITORIES="${ODOO_ADDON_REPOSITORIES}" \
        /usr/local/bin/odoo-fetch-addons.sh
 
 FROM ${ODOO_BASE_RUNTIME_IMAGE} AS base-runtime
 ARG ODOO_ADDON_REPOSITORIES
-ARG OPENUPGRADE_ADDON_REPOSITORY
 ARG ODOO_PYTHON_SYNC_SKIP_ADDONS
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -48,7 +43,6 @@ RUN /venv/bin/python /volumes/scripts/odoo_release_inventory.py --base /opt/laun
 
 FROM ${ODOO_BASE_DEVTOOLS_IMAGE} AS base-devtools
 ARG ODOO_ADDON_REPOSITORIES
-ARG OPENUPGRADE_ADDON_REPOSITORY
 ARG ODOO_PYTHON_SYNC_SKIP_ADDONS
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

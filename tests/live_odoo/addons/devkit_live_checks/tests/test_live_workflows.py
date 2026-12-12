@@ -6,14 +6,13 @@ import base64
 import configparser
 import json
 import os
-import runpy
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -73,171 +72,6 @@ def database_command(statement: sql.Composed) -> None:
 
 @tagged("post_install", "-at_install")
 class TestLiveWorkflows(TransactionCase):
-    def test_native_batch_scope_uses_real_recordsets_and_restores_search(self) -> None:
-        conversion = runpy.run_path("/volumes/scripts/product_images_20.py")
-        records = self.env["res.partner"].create(
-            [{"name": "Batch first"}, {"name": "Batch archived", "active": False}, {"name": "Batch last"}]
-        )
-        model = self.env["res.partner"].with_context(active_test=False)
-        observed = []
-        nested = []
-
-        def native(selected: Any) -> None:
-            observed.extend(selected.search([("id", "in", records.ids), ("image_1920", "=", False)]).ids)
-            nested.append(selected.search([("id", "=", records[-1].id)]).ids)
-
-        original = type(model).search
-        with patch.dict(conversion["bounded_image_conversion"].__globals__, {"IMAGE_BATCH_SIZE": 1}):
-            conversion["bounded_image_conversion"](native)(model)
-        self.assertEqual(observed, model.search([("id", "in", records.ids)]).ids)
-        self.assertTrue(all(ids == [records[-1].id] for ids in nested))
-        self.assertIs(type(model).search, original)
-        observed.clear()
-        globals_ = conversion["bounded_image_conversion"].__globals__
-        with patch.dict(globals_, {"IMAGE_BATCH_SIZE": 1, "scope_native_template_search": lambda *_: nullcontext()}):
-            conversion["bounded_image_conversion"](native)(model)
-        self.assertNotEqual(observed, model.search([("id", "in", records.ids)]).ids)
-
-        def fail(_records: Any) -> None:
-            raise RuntimeError("native failure before the first search")
-
-        for local in (False, True):
-            with patch.object(type(model), "search", original) if local else nullcontext():
-                with self.assertRaises(RuntimeError):
-                    conversion["bounded_image_conversion"](fail)(model)
-                self.assertIs(type(model).search, original)
-                self.assertEqual(model.search([("id", "in", records.ids)], order="id").ids, records.ids)
-
-        def changed_native(selected: Any) -> None:
-            selected.search([("id", "in", records.ids)])
-
-        with self.assertRaises(AssertionError):
-            conversion["bounded_image_conversion"](changed_native)(model)
-        self.assertIs(type(model).search, original)
-
-    def test_native_image_copy_ownership_and_shared_file_use_real_sql(self) -> None:
-        check = runpy.run_path("/volumes/scripts/product_images_20.py")["native_image_copies"]
-        with (
-            closing(psycopg2.connect(host="database", user="odoo", dbname="postgres")) as connection,
-            connection,
-            connection.cursor() as cursor,
-        ):
-            checksum = "source image checksum"
-            cursor.execute("CREATE TEMP TABLE product_image(id integer,product_tmpl_id integer)")
-            cursor.execute("CREATE TEMP TABLE product_product(id integer,product_tmpl_id integer)")
-            cursor.execute(
-                "CREATE TEMP TABLE ir_attachment(id integer,res_model text,res_id integer,res_field text,store_fname text,checksum text)"
-            )
-            cursor.execute("INSERT INTO product_image VALUES(22,1)")
-            cursor.execute("INSERT INTO product_product VALUES(2,1)")
-            cursor.executemany(
-                "INSERT INTO ir_attachment VALUES(%s,%s,%s,%s,%s,%s)",
-                [
-                    (1, "product.template", 1, "image_1920", "source", checksum),
-                    (2, "product.image", 22, "image_1920", "source", checksum),
-                ],
-            )
-            self.assertEqual(check(cursor, 21), {("product.image", 22)})
-            self.assertEqual(check(cursor, 22), set())
-            cursor.execute("UPDATE ir_attachment SET res_model='product.product',res_id=2,res_field='image_variant_1920' WHERE id=1")
-            self.assertEqual(check(cursor, 21), {("product.image", 22)})
-            for statement in (
-                "UPDATE product_image SET product_tmpl_id=9",
-                "UPDATE ir_attachment SET res_field='image_1024' WHERE id=1",
-                "UPDATE ir_attachment SET res_field='image_1024' WHERE id=2",
-                "UPDATE ir_attachment SET checksum='different image' WHERE id=2",
-                "UPDATE ir_attachment SET store_fname='different file' WHERE id=2",
-            ):
-                cursor.execute("SAVEPOINT image_copy_case")
-                cursor.execute(statement)
-                self.assertEqual(check(cursor, 21), set())
-                cursor.execute("ROLLBACK TO SAVEPOINT image_copy_case")
-                cursor.execute("RELEASE SAVEPOINT image_copy_case")
-            cursor.execute(
-                "INSERT INTO ir_attachment SELECT 3,res_model,res_id,res_field,store_fname,checksum FROM ir_attachment WHERE id=2"
-            )
-            with self.assertRaises(ValueError):
-                check(cursor, 21)
-            cursor.execute("DELETE FROM ir_attachment WHERE id=3")
-            connection.rollback()
-
-    def test_translated_action_labels_preserve_record_reference_guards(self) -> None:
-        check = runpy.run_path("/volumes/scripts/prepare_core_references_20.py")["_check_json_references"]
-        cursor = self.env.cr
-        cursor.execute("CREATE TEMP TABLE devkit_reference_payload (content jsonb) ON COMMIT DROP")
-        model = "ir.actions.act_window"
-        reference = f"{model},1051"
-        labels = {"en_US": model, "fr_FR": "Window action"}
-
-        def store(value: Any) -> None:
-            cursor.execute("DELETE FROM devkit_reference_payload")
-            cursor.execute("INSERT INTO devkit_reference_payload VALUES (%s::jsonb)", (json.dumps(value),))
-
-        store(labels)
-        check(cursor, "devkit_reference_payload", "content", [model, reference], {reference}, {"en_US", "fr_FR"})
-        cursor.execute("SELECT content FROM devkit_reference_payload")
-        self.assertEqual(cursor.fetchone(), (labels,))
-        cursor.execute("INSERT INTO devkit_reference_payload VALUES (%s::jsonb)", (json.dumps({"en_US": reference}),))
-        with self.assertRaises(RuntimeError):
-            check(cursor, "devkit_reference_payload", "content", [model, reference], {reference}, {"en_US", "fr_FR"})
-        for value in (
-            {"en_US": reference},
-            {"en_US": {"model": model, "id": 1051}},
-            {"unknown": model},
-            [model, 1051],
-        ):
-            with self.subTest(value=value):
-                store(value)
-                with self.assertRaises(RuntimeError):
-                    check(cursor, "devkit_reference_payload", "content", [model, reference], {reference}, {"en_US", "fr_FR"})
-        store(labels)
-        with self.assertRaises(RuntimeError):
-            check(cursor, "devkit_reference_payload", "content", [model, reference], {reference})
-
-    def test_sale_lead_times_keep_company_values_and_the_diagnostic_transaction(self) -> None:
-        migrate = runpy.run_path("/volumes/scripts/nativeupgrade/sale/20.0.1.0/pre-company-lead-time.py")["migrate"]
-        with self.target(empty=True) as runner:
-            database_command(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(runner.local.db_name)))
-            with closing(psycopg2.connect(host="database", user="odoo", dbname=runner.local.db_name)) as connection, connection:
-                with connection.cursor() as cursor:
-                    cursor.execute("CREATE TABLE product_template (id integer PRIMARY KEY, sale_delay integer)")
-                    cursor.execute(
-                        "CREATE TABLE ir_model_fields (id integer PRIMARY KEY,model text,name text,ttype text,"
-                        "store boolean,company_dependent boolean)"
-                    )
-                    cursor.execute("CREATE TABLE ir_default (field_id integer)")
-                    cursor.execute("CREATE TABLE ir_model_data (module text,name text,model text,res_id integer,noupdate boolean)")
-                    cursor.execute("CREATE TABLE res_company (id integer PRIMARY KEY)")
-                    cursor.execute("INSERT INTO res_company VALUES (2),(7)")
-                    cursor.execute("INSERT INTO product_template VALUES (1,0),(2,8),(3,NULL)")
-                    cursor.execute("INSERT INTO ir_model_fields VALUES (9,'product.template','sale_delay','integer',TRUE,FALSE)")
-                    connection.commit()
-                    report = self.root / (runner.local.db_name + "-sale-report.jsonl")
-                    with patch.dict(
-                        os.environ,
-                        {
-                            "ODOO_MIGRATION_DIAGNOSTIC_REPORT": str(report),
-                            "ODOO_COPY_PURPOSE": "migration",
-                            "PLATFORM_INSTANCE": "rehearsal",
-                            "OPENUPGRADE_TARGET_VERSION": "20.0",
-                        },
-                    ):
-                        cursor.execute("SAVEPOINT caller_boundary")
-                        migrate(cursor, "19.0.1.0")
-                        cursor.execute("RELEASE SAVEPOINT caller_boundary")
-                    cursor.execute("SELECT id,sale_delay FROM product_template ORDER BY id")
-                    self.assertEqual(cursor.fetchall(), [(1, {"2": 0, "7": 0}), (2, {"2": 8, "7": 8}), (3, None)])
-                    cursor.execute("SELECT company_dependent FROM ir_model_fields WHERE id=9")
-                    self.assertEqual(cursor.fetchone(), (True,))
-                    events = [json.loads(line) for line in report.read_text().splitlines()]
-                    self.assertTrue(events)
-                    self.assertTrue(all(event["status"] == "passed" for event in events), events)
-                    connection.rollback()
-                    cursor.execute("SELECT id,sale_delay FROM product_template ORDER BY id")
-                    self.assertEqual(cursor.fetchall(), [(1, 0), (2, 8), (3, None)])
-                    cursor.execute("SELECT company_dependent FROM ir_model_fields WHERE id=9")
-                    self.assertEqual(cursor.fetchone(), (False,))
-
     def planned_payload(self, runner: workflows.OdooDataWorkflowRunner) -> dict[str, Any]:
         graph = runner.release_module_graph()
         image = "fixture/image@sha256:" + "a" * 64
@@ -462,7 +296,6 @@ class TestLiveWorkflows(TransactionCase):
             "ODOO_UPDATE_MODULES": "base",
             "ODOO_INSTANCE_OVERRIDES_PAYLOAD_B64": "",
             "ODOO_KEY": "",
-            "OPENUPGRADE_ENABLED": "False",
             "ODOO_FROM_FILTER": "",
         }
         config = configparser.ConfigParser(interpolation=None)
@@ -941,38 +774,6 @@ os.execv('/bin/bash', ['bash', '-c', command])
             self.late_boundary_fault,
             fault_message="Unstripped credential reached a blocked outbound sink",
         )
-
-    def test_openupgrade_reasserts_sanitize_before_install_hooks(self) -> None:
-        def check(runner: workflows.OdooDataWorkflowRunner) -> None:
-            runner.local.openupgrade_enabled = True
-            runner.local.openupgrade_skip_update_addons = False
-
-            def migration() -> None:
-                query(runner.local.db_name, "UPDATE ir_cron SET active=true")
-                query(
-                    runner.local.db_name,
-                    "INSERT INTO ir_config_parameter (key,value) VALUES ('web_map.token_map_box','inert-migration-sentinel') "
-                    "ON CONFLICT (key) DO UPDATE SET value=excluded.value",
-                )
-
-            # Exercise the real restore/OpenUpgrade branch with representative
-            # migration SQL, without requiring an unrelated version migration.
-            with patch.object(runner, "run_openupgrade", side_effect=migration):
-                self.credential_boundary_check(runner, restore=True)
-
-        def omit_post_migration_boundary(runner: workflows.OdooDataWorkflowRunner) -> Any:
-            original = runner.prepare_credentials_before_registry
-            calls = 0
-
-            def prepare(**kwargs: Any) -> None:
-                nonlocal calls
-                calls += 1
-                if calls != 2:
-                    original(**kwargs)
-
-            return patch.object(runner, "prepare_credentials_before_registry", side_effect=prepare)
-
-        self.guarded(check, omit_post_migration_boundary, fault_message="Unstripped credential reached a blocked outbound sink")
 
     def test_production_alias_preserves_credentials_in_the_real_settings_consumer(self) -> None:
         def check(runner: workflows.OdooDataWorkflowRunner) -> None:

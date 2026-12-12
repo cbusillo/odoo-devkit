@@ -10,11 +10,11 @@ Runtime ownership is split by target type:
   `platform runtime select`, `build`, `publish`, `up`, `down`, `inspect`,
   `logs`, `psql`, `odoo-shell`,
   `restore`, and
-  `platform runtime workflow --workflow bootstrap|init|update|openupgrade`.
+  `platform runtime workflow --workflow bootstrap|init|update`.
 - Non-local restore/bootstrap/update, release, and preview lifecycle flow
   belongs in Launchplane. `platform runtime` fails closed for shared/testing/prod
   mutation instead of shelling into a sibling runtime checkout.
-- non-local `platform runtime workflow --workflow init|openupgrade` remains
+- non-local `platform runtime workflow --workflow init` remains
   local-only and fails with a clear `--instance local` requirement once the
   runtime repo resolves.
 - Release actions such as ship, promote, and gate execution belong in
@@ -378,7 +378,7 @@ just as artifact builds do.
 
 The local build generates its Compose build definition, so a fresh devkit
 worktree needs no operator-local `docker-compose.override.yml`. External addon
-and OpenUpgrade selectors resolve to exact commits through the publish resolver
+selectors resolve to exact commits through the publish resolver
 before Docker runs. Resolution and BuildKit source fetching use the same
 transient source token: configured `GITHUB_TOKEN`, then the source-token
 environment variables described below, then shell `GITHUB_TOKEN`/`GH_TOKEN`,
@@ -386,17 +386,16 @@ then the existing local `gh auth token` lookup. Registry credentials are not
 source credentials. The token goes to BuildKit as a secret, outside build arguments and
 generated build metadata. Tenant Python dependencies use the staged derived
 locks above; no separate local installer or hand-pinned source file is needed.
-Local bootstrap, restore, update, init and OpenUpgrade use the existing image
+Local bootstrap, restore, update and init use the existing image
 and derived-lock overlay without rebuilding, so retrying a failed operation does not
 require source or registry access. Before first use or after dependency/image
 changes, run `platform runtime build` or `platform runtime up --build` with
 the same manifest. A missing image fails instead of triggering an implicit
 build from an operator override.
 
-Local OpenUpgrade builds use the same strict frozen dependency install. Declare
-`openupgradelib` in owned addon metadata (including an exact VCS source when
-needed), run canonical normalization, and rebuild. OpenUpgrade source fetching
-and execution remain available. Remove explicit `OPENUPGRADELIB_INSTALL_SPEC`
+Declare an addon's Python dependencies, such as `openupgradelib`, in owned addon
+metadata (including an exact VCS source when needed), run canonical
+normalization, and rebuild. Remove explicit `OPENUPGRADELIB_INSTALL_SPEC`
 and `ODOO_PYTHON_SYNC_SKIP_ADDONS` inputs: strict local builds reject these legacy
 overrides instead of running an installer after dependency verification.
 
@@ -610,7 +609,7 @@ Notes
   `$NAME`, `${NAME}`, and `${NAME:-default}` references:
   `DATA_WORKFLOW_SSH_DIR`, `DATA_WORKFLOW_SSH_KEY`, `ODOO_FILESTORE_PATH`,
   `ODOO_UPSTREAM_FILESTORE_PATH`, `ODOO_DATA_WORKFLOW_LOCK_FILE`,
-  `OPENUPGRADE_SCRIPTS_PATH`, `ODOO_ADDONS_PATH`, and `LOCAL_ADDONS_DIRS`.
+  `ODOO_ADDONS_PATH`, and `LOCAL_ADDONS_DIRS`.
   References prefer the supplied input,
   then the host environment, then the default for an absent variable.
   References to other path fields resolve recursively; cycles fail with a
@@ -679,7 +678,7 @@ Notes
   there is no override payload, or `reason=no_managed_settings` when the supplied
   payload has no managed settings. A successful managed settings apply reports
   `launchplane_settings_applied=true` after commit.
-- Local restore, bootstrap, update, init, and OpenUpgrade workflows require a successful
+- Local restore, bootstrap, update and init workflows require a successful
   web stop before proceeding and restart web only after the operation succeeds.
   A failed stop, operation (including exit code 10), or restart fails the command.
   After a failed operation, web stays stopped for recovery; correct the failure
@@ -695,14 +694,14 @@ Notes
   any component fails, including SSH. Incomplete captures use `database.partial`;
   only a validated capture replaces `database.dump`. The last verified dump
   survives failed recaptures and container recreation. Later failures keep that
-  one dump at the logged path for operator recovery; a fully successful restore,
-  migration, and sanitization removes it. The retained dump contains unsanitized
+  one dump at the logged path for operator recovery; a fully successful restore
+  and sanitization removes it. The retained dump contains unsanitized
   source data and credentials; restrict access and remove it after operator
   recovery if no successful retry follows. This is temporary recovery retention,
   not a backup of the previous target or protection against data-volume removal.
   An early capture failure leaves target data unchanged. Once the old target
   database has been dropped, any later failure (a partial `pg_restore`, the
-  filestore copy, OpenUpgrade, sanitize, addon install or update, or the
+  filestore copy, sanitize, addon install or update, or the
   Launchplane settings apply) drops the restored database. A failure while blocking
   outgoing mail right after that apply also drops it. Web never boots
   an unsanitized production copy. Only later failures (the core schema check and
@@ -731,9 +730,8 @@ Notes
   access and changing hosted settings remain outside the local devkit commands.
 - An offline migration that already holds an isolated restored database can call
   `OdooDataWorkflowRunner.prepare_restored_modules(do_sanitize=True)`. Normal
-  restore calls the same sequence: OpenUpgrade, credential clearing, addon
-  installs, the Odoo 19 website refresh or configured updates, install-queue
-  reconciliation and final credential clearing. The offline caller first uses
+  restore calls the same sequence: configured updates, credential clearing,
+  addon installs, the install-queue check and final credential clearing. The offline caller first uses
   `prepare_isolated_copy_before_registry(purpose="migration")`, checks core
   schema health afterward and discards the copy on any error. Lane settings,
   admin provisioning and filestore ownership remain
@@ -770,516 +768,8 @@ Notes
   push; Odoo generates new VAPID keys on demand. It regenerates
   `database.secret`. `database.uuid` is kept: it identifies the database,
   authenticates nothing, and Odoo's own neutralize keeps it too.
-- For an OpenUpgrade target in major 20, selected from the explicit target
-  or the runtime version (see release maintenance), the existing packaged runner
-  loads `base,web,openupgrade_framework` and selects its SQL-only
-  `prepare_core_references_20.py` with native `--pre-upgrade-scripts`.
-  Explicit `ODOO_INSTALL_MODULES` (comma- or colon-separated) selects initial
-  installs with `--init` in the same invocation as `--update all`, so their
-  native post-init hooks run before module cleanup. Unset, empty and `AUTO`
-  declarations add no initial installs. Other targets do not consume this
-  selection during OpenUpgrade. The later restore install phase cannot
-  substitute for an initial migration ownership handoff.
-  It retains the discovered upgrade roots; it does not load the Odoo 19
-  OpenUpgrade framework or reset module states or versions. Supply the matching
-  upstream20 framework in the artifact inputs. Subsequent addon
-  maintenance and release-plan shells skip it unless explicitly requested. Other targets
-  retain their existing OpenUpgrade selection. Native 20 rejects
-  `--reset-versions` before asset discovery or database access; run it without
-  that flag to preserve the installed versions.
-  `OPENUPGRADE_LOAD_FRAMEWORK=true` explicitly loads an available framework
-  for major20 too, including subsequent addon commands. Supply the matching
-  upstream20 source first in `ODOO_ADDONS_PATH`; its manifest must match the
-  selected target series. This does not convert a19
-  framework into a20 framework. `OPENUPGRADE_LOAD_FRAMEWORK=false` selects an
-  explicit framework-free pass; unset loads the framework during the crossing.
-  For a disposable saved19-to20 diagnostic, set
-  `ODOO_MIGRATION_DIAGNOSTIC_REPORT` to a private JSONL report path, with
-  `ODOO_COPY_PURPOSE=migration`, `PLATFORM_INSTANCE=rehearsal` and target20.0.
-  Independent preservation cohorts then report and continue. Each failed
-  cohort rolls back to its savepoint and skips its changes; remaining guards
-  inside that cohort are reported as blocked. Other cohorts still run and
-  apply admitted changes. Mail and Payment migration preservation use the
-  same reporting path. Without the explicit diagnostic report, the original
-  fatal checks and before-effect behavior remain in force. Diagnostic reports
-  are evidence of observed failures, never proof of a successful migration.
-  Use a fresh private report path per diagnostic job. The ordinary restore
-  entry refuses this mode before changing data. `run_openupgrade.py` refuses
-  a normal success result when reporting is enabled. The supported entry is
-  the OPW saved19 diagnostic driver, which owns its
-  explicit diagnostic status, complete observed list and blocked coverage.
-  A report pass follows successful savepoint cleanup and describes a check,
-  not committed migration effects.
-  Native 20 also selects the packaged `docker/scripts/nativeupgrade` root.
-  Its Sale pre-stage converts the stored global integer `product.template.sale_delay`
-  atomically to JSONB values for all existing companies. The upstream bulk
-  converter commits, so it cannot preserve this diagnostic transaction boundary.
-  Missing or unexpected metadata, column shapes, source defaults or companies
-  refuse before conversion; diagnostics report the failure and skip changes.
-  Already converted JSONB fields keep their defaults unchanged.
-  The Sale stage also handles the native accrued-revenue action changing from
-  a window action to a server action. It retires only the unchanged stock modal,
-  its sole XML ID and exact account-user group edge, after checking the target
-  definition and all incoming references. Native20 recreates the same XML ID.
-  Edited actions, extra aliases or groups, paths and incoming references report
-  failure before effects. Reference checks use upstream model/table mappings
-  so irregular action tables protect both concrete and generic action links.
-  JSON guards distinguish reflected translated text from record-reference
-  payloads. A language-keyed label naming an action class is retained as text;
-  complete model/record references, unknown encodings and other JSON payloads
-  keep their existing refusal behavior.
-  The Website Sale pre-stage calls the native image conversion in bounded groups,
-  retaining native selection and image associations without committing between groups.
-  Attachment content reads memoize file bytes in the ORM raw cache. Each group
-  flushes and invalidates that cache; the first scoped search must name `image_1920`.
-  Original business attachments remain strict. The saved19 driver recognizes new
-  extra-image copies only when database ownership, source checksums and actual bytes
-  match their own template or variant; rollback leaves no separate copy journal.
-  The attribute-category action moves from `website_sale_comparison` to
-  `website_sale` by binding the new XML ID to the retained window action and
-  protecting its old alias. Action IDs, incoming links, custom aliases, context
-  and translations remain intact. Preparation compares the fields native XML
-  will overwrite with the selected target definition; conflicting ownership,
-  storage, paths or edited native values report failure before binding.
-  Other action types keep their independently unique paths.
-  Its Mail pre-stage reuses the guarded stock-view conversion from
-  [website227](https://github.com/cbusillo/odoo-tenant-cm-website/issues/227).
-  Before any shared bridge effect, `mail_view_20.py` locks and compares the
-  complete server-action inheritance family against the independent source19
-  reference. The Mail stage rechecks its old version, live binding and complete
-  target architecture before replacing only `arch_db` on the same view. The
-  replacement comes from the digest-bound target20 Mail XML; aliases, previous
-  architecture and write attribution remain unchanged. Unknown, edited,
-  translated, rebound, unowned and `noupdate` inputs refuse.
-  The existing `CM_WEBSITE_MAIL_REFERENCE` and
-  `CM_WEBSITE_MAIL_REFERENCE_SHA256` inputs remain the reference contract for
-  shared consumers. A missing or changed artifact refuses before effects.
-  A tenant may pass `allow_same_run_reference=True` to `mail_view_20.write_reference`
-  or call its `same_run_evidence` helper while writing its own profile. The same
-  opt-in admits the candidate's Mail identity and captures Payment source values,
-  logical aliases and verified original image hashes in the digest-bound profile
-  before preparation effects. Payment's native stage still compares that earlier
-  evidence, checks ownership, disabled connectors, absence of payment history,
-  original files and incoming-reference closure, then deletes the exact admitted
-  cohorts. Changes after capture still refuse. No environment-wide switch is used;
-  profiles without the explicit Boolean opt-in keep their existing behavior.
-  An opted-in writer may omit `source_image`; the target image remains required.
-  The version-qualified Payment pre-stage otherwise uses a separately qualified `payment`
-  witness in that same authenticated profile. It supports only the obsolete
-  stock global-method family with disabled `none` providers whose connector
-  modules remain uninstalled. The custodian binds material values and links to
-  exact public native source, and qualifies each original image representation
-  against native stock output before recording its immutable byte digests.
-  Use `payment_20.qualify_payment_source(profile, witness, source_version)`
-  on the authenticated retained profile before its existing serialization and
-  digest step. It returns a new profile and preserves every existing reference
-  component; it requires no fresh database capture. Source and receipt metadata
-  remain audit evidence, not extra runtime authentication by hash shape.
-  This is source and original-artifact evidence, not an invented independent
-  database reference. Read-only before observers use `payment_20.observe(cursor)`
-  to collect the same snapshot using only SELECT statements, without an Odoo
-  import or a table lock. For a consistent snapshot across those queries, the
-  caller supplies a `REPEATABLE READ, READ ONLY` transaction. Reuse
-  `source_witness` and `admit` to qualify it;
-  observation alone grants no retirement authority. Native `capture` takes its
-  table lock before calling that same collector, and `retire` still uses capture
-  and the incoming-reference checks before effects.
-  Without the opt-in, unknown fields, translations, owners, configured providers,
-  payment history, images or outside references refuse before deletion. With it,
-  obsolete catalog values and original images are compared to the candidate's
-  earlier capture rather than public stock values. This can retire edited unused
-  catalog configuration; ownership, configured-provider, payment-history, file
-  integrity and outside-reference protections still apply.
-  Admission checks the whole method, alias and field-attachment cohorts,
-  including incoming links to the retiring aliases and attachments. Only exact
-  admitted internal edges are allowed; other reference protections still apply.
-  The pre-stage retires those database records before Payment initializes its
-  required provider ownership. Provider records, configuration and every file
-  remain unchanged. Native provider addons own any later scoped methods; the
-  bridge creates no default provider or replacement catalog. Final readback must
-  prove the selected record fates, surviving provider settings and native
-  constraints; a completed registry alone does not establish preservation.
-  Native wire-transfer and Cash on Delivery methods stay outside this retirement
-  cohort. Their exact aliases, installed or scheduled-for-upgrade connector and exclusive existing provider
-  link must agree with the native target bindings before carrying that same owner
-  into `provider_id`. Their records, images, aliases and provider settings remain.
-  A witness may explicitly record an absent source image as `null`; an unexpected
-  image or an unrecorded loss still refuses. Present original images keep their
-  exact-byte checks; the comparison is against the captured candidate under the
-  opt-in and against public source evidence otherwise. Recorded absence does not
-  establish that an unused catalog was pristine, and never bypasses material-value,
-  history, ownership or incoming-reference checks.
-  Each image may also record its original native `index_content` and `website_id`
-  context. Only the native image index marker or null and an explicit website
-  identity or null are supported; actual metadata must match exactly. Other
-  metadata stays bound to the attachment defaults. No website is selected by
-  position and no custom index text is admitted as stock.
-  A source custodian can use `qualify_source_family(profile, source_manifest,
-  manifest_sha256, automation_source)` to add the one stock Base Automation
-  extension without changing the independent reference. The separate immutable
-  source manifest contains `source_image`, `modules`,
-  `base_automation_xml_sha256` and `base_automation_defaults`. Its image must
-  match the independent profile's immutable source image; its complete
-  source-derived module/version closure must preserve every reference component
-  version. Supply the manifest's separately recorded digest, never a manifest
-  derived from candidate rows. `automation_source` is the exact source19
-  `base_automation/views/ir_actions_server_views.xml`; its bytes must match the
-  manifest. Its declared fields and architecture supply the added view.
-  `base_automation_defaults` contains the separately source-qualified common
-  fields: all independent target fields except `name`, `model`, `arch_fs`,
-  `arch_db` and `xmlids`. They match the independent stock Mail stored shape,
-  or the exact independent SMS server-action extension shape when its only
-  common-field difference is the legacy `customize_show=False` versus NULL.
-  The SMS anchor must retain its exact ownership, model, form/extension kind,
-  parent and all other common fields. This qualifies persisted stock storage,
-  not universal creation defaults; no column is ignored or normalized and no
-  candidate row supplies the expected shape: its diagnosis selects between
-  two independently observed stock storage shapes.
-  The profile embeds and revalidates both source artifacts. Artifact hashes
-  prove integrity; the custodian still establishes their source provenance.
-  The candidate's full family
-  and module closure still have to match, including every extension field,
-  alias and locale. Candidate rows never supply stock defaults or architecture.
-  Group restrictions anywhere in the family refuse before effects too.
-  The custodian writes a new immutable profile and binds its digest through the
-  existing inputs. This adds no general view-rebase support or native19 run.
-  Optional stored module versions may remain NULL in that exact source closure;
-  every independently referenced component still needs its matching version.
-  This is input metadata, not a stock-view default derived from candidate rows.
-  The website's existing `history.source_contract.modules` binding is also
-  accepted with exact closure/component and whole-family checks. Its separate
-  target-module/reference completeness checks remain in its conversion
-  preflight. The shared stage checks the binding, not its original provenance.
-  If both closure bindings are present, they must agree exactly. Build an
-  OPW-specific profile from the retained independent reference without unrelated
-  website history; do not silently discard a website binding inside the helper.
-
-  From the artifact's `/venv/bin/python`, qualify an already retained independent
-  stock reference without starting Odoo19:
-
-  ```python
-  import hashlib
-  import json
-  import runpy
-  from pathlib import Path
-
-  helpers = runpy.run_path("/volumes/scripts/mail_view_20.py")
-  profile = json.loads(Path("/workspace/independent-reference.json").read_bytes())
-  qualified = helpers["qualify_source_family"](
-      profile,
-      Path("/workspace/source-closure.json"),
-      Path("/workspace/source-closure.sha256").read_text().strip(),
-      Path("/workspace/source19/base_automation/views/ir_actions_server_views.xml"),
-  )
-  payload = json.dumps(qualified, sort_keys=True, indent=2).encode() + b"\n"
-  with Path("/workspace/qualified-reference.json").open("xb") as output:
-      output.write(payload)
-  print(hashlib.sha256(payload).hexdigest())
-  ```
-
-  Copy that qualified file into the job through the existing heavy manifest
-  `copies` input and set its job-container `environment` entries
-  `CM_WEBSITE_MAIL_REFERENCE=/workspace/qualified-reference.json` and
-  `CM_WEBSITE_MAIL_REFERENCE_SHA256` to the recorded digest before invoking the
-  existing data workflow. These inherited names are the shared contract for
-  OPW too. The saved independent profile, complete source manifest and its
-  separately supplied digest must be qualified by their custodian before this
-  command; hashing does not establish provenance. A missing independent input
-  remains a source-qualification task, never a new native19 behavior run.
-  A tenant that derives its reference from its own candidate in the same
-  conversion run can explicitly set `allow_same_run_reference: true` in the
-  hashed profile. This permits source/reference UUID equality in both core
-  preparation and the native Mail pre-stage. Profiles without that Boolean
-  opt-in retain the independent-reference requirement. View content,
-  customization, ownership, module closure and source-version checks still
-  run. A tenant supplying its own profile writer includes the flag before
-  computing the profile digest; it preserves its same-run source snapshot and
-  before/after history check.
-  When adopting the shared stage, remove the equivalent tenant-owned Mail
-  execution pre-stage so only `mail_view_20.py` performs the transition;
-  retain tenant-specific reference/completeness helpers. Selecting both
-  execution stages would attempt the same transition twice. Other tenant upgrade
-  roots remain selected.
-  Before native security data loads, the bridge releases registered modules'
-  legacy `ir.model.access` and `ir.rule` XMLID names using the
-  [upstream-derived transition already used by OPW](https://github.com/hbrunn/OpenUpgrade/blob/2d9eb6bab7e7e579953e38d7ad3b96aad6fcc44d/openupgrade_scripts/scripts/base/20.0.1.3/pre-migration.py).
-  It appends the legacy model suffix, retaining each alias's ID, record binding,
-  ownership and `noupdate`. Custom/export/Studio aliases, aliases without a registered
-  module owner and all legacy policy rows remain untouched. Already released
-  names and native `ir.access` bindings survive replay unchanged. Any destination
-  collision refuses during the shared preflight, before any bridge effect.
-  Native 20 loads its own stock defaults; this step neither converts legacy
-  rights nor settles own-addon or data-only policy disposition.
-  The legacy model suffix is reserved for released names; an original alias
-  already using it needs product-owned disposition before native loading.
-  When adopting the shared step, remove the equivalent tenant pre-migration
-  rename so the later native module migration cannot append the suffix again.
-  For the code-owned stock valuation client action moved from `stock_account`
-  to `account`, the same preflight binds the native target XMLID to the existing
-  action. It preserves the action ID, path and incoming links, then lets native
-  Account data update the report model and context. The old XMLID remains
-  protected against end-of-load cleanup, so both XMLID links stay usable.
-  This is one named ownership handoff, never a merge by matching paths.
-  Conflicting targets, protected originals, extra aliases, ambiguous physical
-  storage, custom fields or context, and edited or translated names refuse
-  before any bridge effects. Preparation replays before native loading; the
-  bridge leaves completed major-20 crossings untouched. The target's own XML
-  supplies its name, tag and path.
-  The renamed Stock product-template form and its Stock Account child use the
-  same identity preparation: their new native20 XMLIDs bind to the original
-  view rows before XML loading. Both sources, destinations, ownership,
-  restrictions, translations, topology and independent current/history
-  architectures qualify before any preparation effect. Supported public18
-  history need not equal the current public19 architecture. The canonical
-  source records and provenance live under `docker/scripts/legacy/stock/`.
-  Alias insertion leaves view data, audit fields, parent references and history
-  untouched; native XML loading owns subsequent updates and normal history
-  rotation. Ordinary native END cleanup removes the old aliases while the
-  loaded new aliases retain the same records. Same-record preparation reentry
-  adds nothing. An installed Stock Delivery contribution keeps its existing
-  alias. The bridge qualifies its stored child before native XML loads it
-  on the Stock product form or the current product-only form. Custom or unknown source/history,
-  translations, extra owners or descendants, restrictions and conflicting or
-  protected targets refuse. Native loader/data/UI proof remains with the
-  migration owner's existing affected-input batch.
-  The public and private Org Chart window actions move from `hr_org_chart` to
-  `hr` by the same named binding: each retained action ID, path, incoming references and old
-  protected alias stay intact. Native HR loads its own action, including mobile
-  hierarchy mode. Preparation accepts only the source19 stock actions with their
-  nonempty English HTML help matching the selected native20 definition. It
-  refuses changed or translated names/help, context, domain, defaults, attached
-  views, group restrictions, extra aliases and conflicting physical storage or
-  ownership before any bridge effect. The private action preserves its existing
-  mobile hierarchy mode and its explicit `hr.view_employee_filter` search binding;
-  that XMLID must resolve to the retained `hr.employee` search view. The public
-  source action retains its distinct kanban mobile-mode admission and empty search
-  binding. The public and private employee hierarchy action-view links, and both
-  department hierarchy links, also transfer their XMLIDs to HR on their retained
-  rows, avoiding native unique `(action, view mode)` collisions. Each owner,
-  typed parent action, sequence, unset view reference, defaults and aliases
-  must qualify before any bridge effect. Existing neighboring links and incoming
-  references remain unchanged; no view selection or action order is reconstructed.
-  All six moved action/link records qualify together. Other HR records and
-  security stay with their existing owners; this action handoff is not a whole-module merge or
-  uninstall. Native cleanup keeps the protected old alias, while a later native
-  uninstall of only the old module retains the action through its HR XMLID.
-  The exact historical stock19 public hierarchy also gains its native HR XMLID
-  on the retained row. Its old alias is protected, and native HR owns the new
-  architecture, avoiding selection of a second, older primary hierarchy.
-  Native20 already includes the Org Chart in its public employee form, so the
-  corresponding qualified stock19 form extension becomes an empty inheritance
-  spec on its existing row. This changes only its current architecture;
-  previous architecture, IDs, links, attribution and all other columns remain
-  unchanged. No view is deleted or deactivated and no module is uninstalled.
-  The stock source is the exact official historical
-  [19 file](https://github.com/odoo/odoo/blob/91a45b0685000b002fcb71600fdccfc5e31ef076/addons/hr_org_chart/views/hr_employee_public_views.xml)
-  under `docker/scripts/legacy/hr_org_chart/`. The hierarchy also accepts the
-  exact shipped19 image-options architecture retained in
-  `hr_employee_public_hierarchy_options_19.xml`, as current or previous history.
-  That extract comes from `/odoo/addons/hr_org_chart/views/hr_employee_public_views.xml`
-  in `ghcr.io/cbusillo/odoo-tenant-opw@sha256:723eee28cf5e3dc5e4aec827002acb2d5413556569776c3874eafb43e9ca7b70`;
-  the full source file SHA256 is `21caf7642174c099e31c49004a067b6fba0893ef5c71d8750a616f0b777f946c`.
-  Both stock forms are compared in full; changed preview values, added options
-  and other attribute differences still refuse. Its hierarchy may retain the
-  exact [stock18 architecture](https://github.com/odoo/odoo/blob/68d580d3d4703e7190055f7040682942d5f1a24f/addons/hr_org_chart/views/hr_employee_public_views.xml)
-  as previous history while the current architecture still matches stock19.
-  The public form extension likewise accepts exact18 history from the public
-  record in the sibling [18 source](https://github.com/odoo/odoo/blob/68d580d3d4703e7190055f7040682942d5f1a24f/addons/hr_org_chart/views/hr_views.xml),
-  retained alone in `hr_employee_public_form_18.xml` in the same catalog.
-  Its current architecture must still be stock19 or the already-empty spec;
-  a current18 architecture remains unsupported. The HR and Calendar view plans also
-  preserve native Website's untracked, public creation defaults alongside
-  their qualified unset storage; tracking, restricted visibility and other
-  unqualified presentation state still refuse. Both views must qualify before
-  any bridge effect. Extra owners, translations, custom current/previous
-  architectures, populated custom fields, restrictions, children, dashboard
-  customizations and competing primary hierarchies refuse. Native HR must still
-  define the same primary hierarchy and own its form's Org Chart. This is a
-  two-view crossing, not a general rule for retired modules: missing source
-  modules are skipped by the native graph, and end-of-load cleanup only visits
-  updated modules. Actual registry/UI qualification remains with the migration
-  owner in the existing affected-input native20 batch.
-  Like the stock valuation handoff, preparation replays before native loading;
-  completed major-20 crossings are left to native Odoo.
-  The bridge resolves `base.state_in_or` from the source database and adds
-  `base.state_in_od` on that same state row, checking the running target's
-  own state CSV and the source country binding. With an installed Website,
-  it also binds `base.default_website` to the existing
-  `website.default_website` row. Those source aliases, other owners, record data
-  and incoming links are untouched. Replay keeps existing target metadata;
-  missing, dangling, conflicting or unsupported custom identities refuse
-  before either alias is inserted. An updateable custom state name refuses
-  rather than being overwritten by target data; a protected name retains
-  its protection. An updateable source website or unprotected existing
-  target website alias refuses rather than accepting fresh base defaults.
-  Before the base bank form updates, an installed Account's surviving primary
-  bank form retargets its `acc_number` XPath to `account_number`. An installed
-  HR Calendar's primary partner search view likewise retargets its stock
-  `type_company` filter locator to `filter_vat_set`, before the base search view
-  reloads. Both transitions use the same preflight and update every stored
-  language. Only the selectors change; view and alias identities, custom content,
-  incoming references, history and metadata stay intact. Protected ownership,
-  unsupported inheritance and absent, duplicate or mixed selectors refuse before
-  any bridge write. Replay is unchanged. Each owning module's later native update
-  owns its full target architecture and validation; this step does not migrate
-  bank or partner data.
-  Installed Calendar also admits exactly its two stock 19 users/privacy
-  extensions before any bridge write. Their complete current architectures,
-  parents, aliases and populated scalar state must qualify; translations,
-  custom edits, previous custom architectures, restrictions, children and
-  dashboard customizations refuse. The bridge preserves the admitted stock
-  18/19 previous architectures and all other columns, replacing only `arch_db`
-  with an empty inheritance spec. This preservation covers preparation: later
-  native XML writes can replace stock `arch_prev`, and cleanup removes the
-  retired stock row. Custom previous architectures refuse before that path.
-  Native 20 then loads its own calendar-management
-  UI and owns removal of the retired preference XMLID through normal module
-  cleanup. No view family is deleted or deactivated by the bridge.
-  The shared `docker/scripts/legacy/calendar/res_users_views_19.xml` is the
-  exact static source from the qualified 19 image; the 18 file is the official
-  [stock history source](https://github.com/odoo/odoo/blob/68d580d3d4703e7190055f7040682942d5f1a24f/addons/calendar/views/res_users_views.xml).
-  These are admission inputs, never target UI templates. Qualification and
-  source bindings are recorded on [Calendar transition #332](https://github.com/cbusillo/odoo-devkit/issues/332).
-  Odoo20 builds retain their selected runtime's exact, unmodified official
-  `odoo/upgrade-util` checkout through the existing external-source fetch and
-  release inventory. Final selection adds that runtime-owned source after
-  tenant artifact inputs, and keeps it in the main source list for local builds.
-  Conflicting environment or artifact declarations refuse before source
-  resolution; exact restatements produce one utility checkout.
-  The checkout stays outside Python's upgrade namespace during ordinary
-  startup, maintenance and Odoo19 upgrades. Only the existing native20
-  upgrade command prepends its `src` to the upgrade paths. Missing, ambiguous
-  or differently pinned sources refuse before starting that command. The
-  runtime support catalog supplies Markdown for both 19 and 20; the Odoo base
-  supplies Docutils. Older runtimes without this source helper keep their
-  existing external-source selection.
-  This follows the upstream [recommended source installation](https://github.com/odoo/upgrade-util#recommended),
-  rather than installing an ambient upgrade package. All upstream common
-  scripts remain present and run in that explicit native20 upgrade: they can
-  discover/enroll modules, clean relation metadata, recompute missing partner
-  values with commits and post migration announcements on the isolated copy.
-  Existing credential, outbound-mail, native registry and preservation
-  barriers still apply; the source checkout is not a migration pass.
-  The same global preparation admits the HR type model, fields, storage,
-  aliases and prospective target names before any shared effect. Official
-  helpers rename `hr.contract.type` to `hr.employee.type` and the three HR
-  job/version/employee `contract_type_id` fields to `employee_type_id` while
-  retaining business rows, IDs, translations, audit, incoming links and
-  history. Table renaming explicitly retains custom constraints. Existing
-  type values need not be stock or unused, and protected old-only type aliases
-  survive native data cleanup. Unprotected non-export type aliases must be
-  owned by HR and still declared in the selected target data. Conflicting
-  targets, mixed state, rebound ownership, additional relation fields,
-  many-to-many storage and functional field aliases that upstream would
-  replace refuse before effects. Export aliases retain their
-  supported native semantics; generated conventional aliases follow native
-  bookkeeping. Preparation can replay its complete handoff. Native primary
-  HR views keep their historical architecture until their own XML reload;
-  that writes the target architecture before validation. The bridge performs
-  no additional architecture rewrite beyond the upstream reference/domain
-  adapters, and native validation remains authoritative.
-  The old `hr.version.employee_type` selection is a separate concept, not a
-  field rename or a label-based mapping to the new relation. The recorded
-  [Employee decision](https://github.com/cbusillo/odoo-devkit/issues/369#issuecomment-6604407393)
-  fills only empty version links whose old classification is `employee`,
-  using the existing `hr.contract_type_employee` identity. Existing nonempty
-  links and their audit/history remain unchanged. Missing or null old
-  classifications get no backfill; other populated categories refuse before
-  any shared effect. Backfill requires supported selection storage and an
-  existing Employee XMLID/record declared by the selected target data, and
-  preparation can replay without replacing a filled link.
-  An installed HR with its stock19 `hr.res_users_view_form_preferences` stages
-  only that child's architecture from the selected native20 HR XML before any
-  native parent-view write. Native combination validates same-module descendants
-  when their parent reloads; leaving the old email, phone and title selectors in
-  place would fail before the child's own XML record reloads. The qualified HR
-  primary architecture is identical in 19 and 20 and stays unchanged. Stock current
-  and previous architectures retain comments, attributes and nonblank text in
-  the shared comparison. The HR primary and MailBot preference child can retain
-  their exact stock18 previous architectures after an 18→19 upgrade; these
-  histories remain unchanged during preparation. IDs, aliases, incoming
-  references, users/preferences, roles, attribution and every other column
-  remain unchanged during preparation.
-  The two surviving stock MailBot descendants are checked against their own 19
-  source and stay untouched; the known old Homeworking descendant also stays
-  untouched, with its separate module disposition left to the migration owner.
-  Unknown descendants, custom/translated/restricted/protected/rebound state,
-  changed native ownership or primary architecture refuse before any bridge
-  effect. A source without this HR preferences XMLID is outside this transition;
-  the ordinary HR users form is not rewritten. Replay recognizes the staged
-  target architecture. Later native XML loading owns its UI and normal history
-  writes: native `ir.ui.view.write` saves the staged current architecture into
-  `arch_prev`, so preparation's preservation is not an end-to-end promise that
-  obsolete stock19 `arch_prev` stays in that column. Original source and backup
-  custody remain separate. The exact public admission inputs under
-  `docker/scripts/legacy/hr/` and `legacy/mail_bot_hr/` come from
-  [official 19](https://github.com/odoo/odoo/tree/a789a218fff7aeb5ce97be2b170333a026804f63/addons).
-  The two stock18 history records are extracts from
-  [official 18](https://github.com/odoo/odoo/tree/9a2a3c8694fe7d5e6b97a3d2fc1a337e54a21189/addons).
-  Every effective saved user privacy must equal the global native fallback
-  (`public` when the parameter is absent); divergent preferences or ambiguous
-  settings owners refuse before effects. User settings remain unchanged. This
-  bounded crossing requires absent new calendar ownership tables, empty events
-  and recurrences, and no references to the removed preference in other views,
-  rule domains, window contexts/domains, server code or saved filters. It does
-  not claim absence of every possible dynamic reference. Native 20's calendar
-  initializer is an install hook, so source admission alone proves neither
-  calendar creation during an upgrade nor registry/privacy behavior. Those
-  remain part of the owning migration's actual-data qualification. Preparation
-  can replay before native loading; completed major-20 crossings are untouched.
-  Before native Discuss initializes its unique direct-chat audience, the same
-  preflight checks every duplicate audience and every stored channel/member
-  column. Only redundant empty partner chats with default state and matching
-  sidebar visibility qualify. Current partner names must explain their generated
-  chat names; read state, customization, history,
-  aliases or incoming references refuse before any bridge write. Unknown populated
-  columns refuse. The stored livechat weekday and start hour may be populated only
-  when they match the native projections of that chat's UTC creation date; NULL
-  values remain supported before computation. Livechat configuration, help state,
-  history, notes, ratings and relations retain their state and reference guards.
-  Physical references without foreign keys, materialized reference
-  storage, company-dependent
-  references, and custom deletion triggers also refuse. The reference scan covers
-  channel and member foreign keys, indirect model references, field defaults,
-  aliases, exact stored Reference values and JSON references. JSON Properties
-  definitions naming either Discuss model refuse as unsupported storage. The scan
-  reads physical base tables; ordinary views and inline-query reports hold no
-  rows of their own. Relational metadata checks physical columns without guessing
-  a table name from its model. Many-to-many storage retains its explicit table
-  ownership and integer-type requirement. Ownerless same-name text columns may
-  hold native JSON notification tuples: a database and topic, or a database,
-  known model and record ID with an optional string topic. Candidate model/ID
-  pairs and ambiguous model/Reference/ID prefixes or topics refuse; unrelated tuples stay
-  unchanged. Unknown text encodings, other unsupported types and uncertain
-  populated matches without foreign keys refuse. Pinning is compared by
-  the native visible-state rule, without comparing application and database clocks. After all candidates pass, the lowest
-  channel ID survives unchanged and the redundant chats and their members retire.
-  Their old links stop resolving, as permitted by Director decision Q1113; this
-  creates no redirects or general chat-merging path. Replay leaves the survivor
-  unchanged. A historical partner rename or unqualified stored state can therefore
-  require further source investigation rather than automatic retirement.
-  For installed Resource, the same preflight recognizes legacy nonworking lunch
-  rows before native recomputation. Only zero-duration breaks on single-week,
-  undated calendars without sections or resource-specific intervals qualify.
-  The optional `two_weeks_calendar` flag may be false or SQL NULL, which Odoo
-  reads as false; true still refuses. This does not default other NULL fields.
-  Within calendars containing lunch rows, overlaps with work (including native
-  full-day work), unsupported periods or clock ranges, and populated custom
-  break fields refuse. Calendars without lunch rows stay outside this treatment. The shared reference checks also cover attendance
-  foreign keys, indirect and Reference links, XMLIDs, defaults, JSON/Properties,
-  physical relations without foreign keys, materialized storage and deletion
-  triggers. Referenced breaks refuse rather than losing their links. After the
-  whole bridge passes preflight, only the qualified break rows are removed;
-  work intervals and stored calendar totals stay unchanged, so native 20 keeps
-  the nonworking gap. Replay has no remaining lunch rows to change. This does
-  not split overlapping work or translate two-week, section or date semantics.
-  Same-major 20 updates do nothing in this bridge. Its qualification ends at
-  the reference/base-data boundary; security conversion, later cleanup,
-  tenant hooks and a completed major-version migration need their own proof.
-  This selection does not replace the restored-copy credential boundary or
-  authorize a Client data run.
 - Before post-deploy maintenance, update-only work or any restored-copy Odoo
-  process (including OpenUpgrade), the runner commits a SQL-only preparation
+  process, the runner commits a SQL-only preparation
   transaction. Restored copies reuse the credential-clearing rules below;
   ordinary maintenance preserves lane-owned integration IDs, API keys, signing
   keys and push devices. The transaction applies managed
@@ -1287,7 +777,7 @@ Notes
   payload and fences non-production outgoing mail. Crons are disabled only
   when requested restore sanitization calls for it, preserving `--no-sanitize`.
   Requested restore sanitization is in this transaction too, before registry
-  loading rather than after OpenUpgrade. An independent database connection
+  loading. An independent database connection
   checks that the stripping, overrides and fences committed; a failed or
   rolled-back commit stops all later Odoo processes. A fresh transaction witness
   also proves a commit when all settings were already correct. Explicit production lanes
@@ -1311,8 +801,8 @@ Notes
   restore/reset procedure before resuming; this is not a traffic-switch mechanism.
   Restore reasserts the boundary after module work before running further
   settings/admin hooks, because install data can re-enable integrations.
-  OpenUpgrade also reasserts requested sanitization before addon installation,
-  because migrations can reactivate crons. Update-only stages the credential
+  Restore also reasserts requested sanitization after addon updates, because
+  versioned migrations can reactivate crons. Update-only stages the credential
   values and updates modules; it does not activate integrations or complete ORM
   bookkeeping. Use `--post-deploy-maintenance` for that complete operation.
 - Addon maintenance starts Odoo only when the computed install or update list
@@ -1485,8 +975,8 @@ Preparation requires `migration` purpose and commits and independently reads
 back the same boundary before returning. Missing or unsupported purpose refuses
 this isolated-copy API; ordinary runtime maintenance and accepted production
 restores keep their existing path without that setting. The method exports the
-purpose to child processes. The normal restore and standalone OpenUpgrade paths
-also accept it through `LocalServerSettings`, including env files; local exec
+purpose to child processes. The normal restore path
+also accepts it through `LocalServerSettings`, including env files; local exec
 forwards it. Keep it on every subsequent saved-copy invocation. The
 receipt/manifest is caller-owned provenance, not permission to read private data
 or to mutate production.

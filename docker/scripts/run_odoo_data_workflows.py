@@ -29,7 +29,6 @@ import psycopg2
 from odoo_addon_paths import expand_addon_paths
 from odoo_admin_password import RESTORED_LOGINS_PARAMETER, restored_logins_preserved, validate_admin_password
 from odoo_release_plan import load_plan, resolve_plan, verify_image_declaration
-from odoo_upgrade_paths import resolve_upgrade_util
 from odoo_website_bootstrap import load_instance_override_payload, require_launchplane_payloads_if_configured
 from odoo_website_settings import PRODUCTION_INSTANCE_NAMES
 from passlib.context import CryptContext
@@ -66,7 +65,6 @@ class ExitCode(IntEnum):
 
 RUNTIME_SCRIPTS_PATH = "/volumes/scripts"
 BOUNDARY_COMMIT_PARAMETER = "odoo_devkit.credential_boundary_commit"
-PENDING_MAJOR_UPGRADE_PARAMETER = "odoo_devkit.pending_major_upgrade"
 ODOO_RELEASE_FILE = Path("/odoo/odoo/release.py")
 
 
@@ -277,8 +275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         lock_acquired = True
         if update_only:
             workflow_runner.require_environment_override_payloads_if_configured()
-            if workflow_runner.maintenance_requires_major_upgrade():
-                raise OdooDatabaseUpdateError("Update-only cannot execute a major-version conversion; use post-deploy maintenance.")
+            workflow_runner.assert_database_matches_runtime_major()
             workflow_runner.prepare_credentials_before_registry()
             workflow_runner.update_addons(reason="post-deploy upgrade")
             _logger.info("Addon update completed successfully.")
@@ -476,13 +473,6 @@ class LocalServerSettings(BaseSettings):
     install_modules: str | None = Field(None, alias="ODOO_INSTALL_MODULES")
     update_modules: str | None = Field(None, alias="ODOO_UPDATE_MODULES")
     local_addons_dirs: str | None = Field(None, alias="LOCAL_ADDONS_DIRS")
-    openupgrade_enabled: bool = Field(False, alias="OPENUPGRADE_ENABLED")
-    openupgrade_scripts_path: Path | None = Field(None, alias="OPENUPGRADE_SCRIPTS_PATH")
-    openupgrade_target_version: str | None = Field(None, alias="OPENUPGRADE_TARGET_VERSION")
-    openupgrade_source_version: str | None = Field(None, alias="OPENUPGRADE_SOURCE_VERSION")
-    openupgrade_pre_upgrade_scripts: str | None = Field(None, alias="OPENUPGRADE_PRE_UPGRADE_SCRIPTS")
-    openupgrade_load_framework: bool | None = Field(None, alias="OPENUPGRADE_LOAD_FRAMEWORK")
-    openupgrade_skip_update_addons: bool = Field(True, alias="OPENUPGRADE_SKIP_UPDATE_ADDONS")
     odoo_key: SecretStr | None = Field(None, alias="ODOO_KEY")
     bootstrap: bool = Field(False, alias="BOOTSTRAP")
     no_sanitize: bool = Field(False, alias="NO_SANITIZE")
@@ -502,20 +492,12 @@ class LocalServerSettings(BaseSettings):
         "install_modules",
         "update_modules",
         "local_addons_dirs",
-        "openupgrade_target_version",
-        "openupgrade_source_version",
-        "openupgrade_pre_upgrade_scripts",
         "restore_kept_integrations",
         mode="before",
     )
     @classmethod
     def _optional_str(cls, value: object) -> object:
         return _blank_to_none(value)
-
-    @field_validator("openupgrade_scripts_path", mode="before")
-    @classmethod
-    def _normalize_openupgrade_scripts_path(cls, value: object) -> object:
-        return _normalize_path(value)
 
     @field_validator("data_workflow_ssh_dir", "data_workflow_ssh_key", "data_workflow_lock_file", mode="before")
     @classmethod
@@ -584,7 +566,6 @@ class OdooDataWorkflowRunner:
                     self.local.data_workflow_ssh_key,
                 )
         self._auto_addon_dirs: list[Path] = []
-        self._pre_openupgrade_module_states: dict[str, str] = {}
         self._odoo_shell_preflight_checked = False
         self._data_workflow_lock_path: Path | None = None
         self._restored_credential_fingerprints: dict[str, frozenset[str]] = {}
@@ -1557,45 +1538,6 @@ class OdooDataWorkflowRunner:
         discovered_modules = self._discover_manifest_module_names()
         return sorted(module_name for module_name in queued_install_modules if module_name not in discovered_modules)
 
-    def snapshot_module_states_before_openupgrade(self) -> None:
-        try:
-            self._pre_openupgrade_module_states = self._module_states_by_name()
-        finally:
-            self._reset_db_connection()
-
-    def reconcile_missing_manifest_install_queue(self) -> None:
-        unresolved_modules = self._missing_manifest_install_queue_modules()
-        if not unresolved_modules:
-            return
-
-        if not self._pre_openupgrade_module_states:
-            return
-
-        demoted_modules: list[str] = []
-        for module_name in unresolved_modules:
-            previous_state = self._pre_openupgrade_module_states.get(module_name)
-            if previous_state in {"uninstalled", "uninstallable"}:
-                demoted_modules.append(module_name)
-
-        if not demoted_modules:
-            return
-
-        database_connection = self.connect_to_db()
-        with database_connection.cursor() as cursor:
-            cursor.execute(
-                """
-                UPDATE ir_module_module
-                SET state = 'uninstalled', latest_version = NULL, auto_install = FALSE
-                WHERE name = ANY(%s) AND state = 'to install'
-                """,
-                (demoted_modules,),
-            )
-        database_connection.commit()
-        _logger.info(
-            "Demoted missing-manifest install queue modules back to uninstalled based on pre-OpenUpgrade state: %s",
-            ", ".join(demoted_modules),
-        )
-
     def assert_install_queue_is_resolvable(self) -> None:
         unresolved_modules = self._missing_manifest_install_queue_modules()
         if not unresolved_modules:
@@ -2545,59 +2487,6 @@ with registry.cursor() as cr:
         self.ensure_gpt_users()
         _logger.info("Bootstrap completed successfully.")
 
-    def installed_module_majors(self) -> dict[str, int]:
-        try:
-            with self.connect_to_db().cursor() as cursor:
-                cursor.execute("SELECT name, latest_version FROM ir_module_module WHERE state IN ('installed', 'to upgrade')")
-                rows = cursor.fetchall()
-            versions: dict[str, int] = {}
-            for name, version in rows:
-                if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+(?:\.\w+)*", version):
-                    raise OdooDatabaseUpdateError(f"Cannot verify installed version for major-version conversion: {name}")
-                versions[name] = int(version.split(".", 1)[0])
-            if "base" not in versions:
-                raise OdooDatabaseUpdateError("Cannot verify installed base for major-version conversion.")
-            return versions
-        finally:
-            self._reset_db_connection()
-
-    def assert_major_upgrade_complete(self, versions: dict[str, int] | None = None) -> None:
-        if versions is None:
-            versions = self.installed_module_majors()
-        if any(major != 20 for major in versions.values()):
-            raise OdooDatabaseUpdateError(
-                "Major-version conversion has not completed for every installed module; recover the database."
-            )
-
-    def major_upgrade_is_pending(self) -> bool:
-        try:
-            with self.connect_to_db().cursor() as cursor:
-                cursor.execute("SELECT value FROM ir_config_parameter WHERE key = %s", (PENDING_MAJOR_UPGRADE_PARAMETER,))
-                return cursor.fetchone() is not None
-        except psycopg2.Error as error:
-            self._reset_db_connection()
-            raise OdooDatabaseUpdateError("Could not read the major-version conversion boundary.") from error
-
-    def set_major_upgrade_pending(self, *, pending: bool) -> None:
-        value = "19->20" if pending else None
-        try:
-            conn = self.connect_to_db()
-            with conn.cursor() as cursor:
-                if pending:
-                    cursor.execute(
-                        "INSERT INTO ir_config_parameter (key, value) VALUES (%s, %s)", (PENDING_MAJOR_UPGRADE_PARAMETER, value)
-                    )
-                else:
-                    cursor.execute("DELETE FROM ir_config_parameter WHERE key = %s", (PENDING_MAJOR_UPGRADE_PARAMETER,))
-            conn.commit()
-        finally:
-            self._reset_db_connection()
-        try:
-            with self.connect_to_db().cursor() as cursor:
-                self._verify_pre_registry_parameters(cursor, {PENDING_MAJOR_UPGRADE_PARAMETER: value})
-        finally:
-            self._reset_db_connection()
-
     def runtime_odoo_major(self) -> int:
         declared = (self.local.odoo_version or "").split(".", 1)[0]
         running = _running_odoo_major()
@@ -2609,38 +2498,23 @@ with registry.cursor() as cr:
             return int(declared)
         raise OdooDatabaseUpdateError("Cannot determine the running Odoo major version.")
 
-    def maintenance_requires_major_upgrade(self) -> bool:
-        if self.major_upgrade_is_pending():
-            self._reset_db_connection()
-            raise OdooDatabaseUpdateError(
-                "An earlier major-version conversion did not finish; recover the database before maintenance."
-            )
-        source = self.local.openupgrade_source_version
-        if source is None:
-            if self.installed_module_majors()["base"] != self.runtime_odoo_major():
-                raise OdooDatabaseUpdateError(
-                    "Installed base differs from the runtime; select its major-version conversion explicitly."
+    def assert_database_matches_runtime_major(self) -> None:
+        """Refuse to open this image's registry on another Odoo major version's database."""
+        try:
+            with self.connect_to_db().cursor() as cursor:
+                cursor.execute(
+                    "SELECT latest_version FROM ir_module_module WHERE name = 'base' AND state IN ('installed', 'to upgrade')"
                 )
-            return False
-        if (
-            not self.local.openupgrade_enabled
-            or source.split(".", 1)[0] != "19"
-            or self._openupgrade_target_version().split(".", 1)[0] != "20"
-            or self.runtime_odoo_major() != 20
-        ):
-            raise OdooDatabaseUpdateError(
-                "Selected maintenance conversion requires enabled native 19-to-20 upgrade and target runtime 20."
-            )
-        versions = self.installed_module_majors()
-        installed = versions["base"]
-        if installed == 20:
-            self.assert_major_upgrade_complete(versions)
-            return False
-        if installed != 19:
-            raise OdooDatabaseUpdateError("Installed base does not match the selected major-version conversion source or target.")
-        if self.os_env.get("ODOO_MIGRATION_DIAGNOSTIC_REPORT"):
-            raise OdooDatabaseUpdateError("Post-deploy maintenance cannot run a diagnostic major-version conversion.")
-        return True
+                row = cursor.fetchone()
+        except psycopg2.Error as error:
+            raise OdooDatabaseUpdateError("Could not read the database's installed Odoo version.") from error
+        finally:
+            self._reset_db_connection()
+        version = row[0] if row else None
+        if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+(?:\.\w+)*", version):
+            raise OdooDatabaseUpdateError("Cannot verify the database's installed Odoo version.")
+        if int(version.split(".", 1)[0]) != self.runtime_odoo_major():
+            raise OdooDatabaseUpdateError("The database and the image run different Odoo major versions.")
 
     def run_post_deploy_maintenance(self) -> None:
         _logger.info("Starting post-deploy maintenance for database '%s'", self.local.db_name)
@@ -2648,18 +2522,11 @@ with registry.cursor() as cr:
         if plan_file:
             self.run_planned_post_deploy_maintenance(Path(plan_file))
             return
-        crossing = self.maintenance_requires_major_upgrade()
+        self.assert_database_matches_runtime_major()
         self.prepare_credentials_before_registry()
-        if crossing:
-            self.set_major_upgrade_pending(pending=True)
-            self.run_prepared_openupgrade()
-            self.assert_major_upgrade_complete()
-            self.set_major_upgrade_pending(pending=False)
-        if not crossing:
-            self.update_addons(reason="post-deploy upgrade")
+        self.update_addons(reason="post-deploy upgrade")
         self.install_addons(reason="post-deploy install")
         self.connect_to_db()
-        self.reconcile_missing_manifest_install_queue()
         self.assert_install_queue_is_resolvable()
         self.apply_environment_overrides()
         self.block_outgoing_mail_outside_production()
@@ -2684,10 +2551,7 @@ with registry.cursor() as cr:
         if output:
             # A failed repeat must never leave yesterday's passing receipt.
             Path(output).write_text(json.dumps({"state": "running", "run_id": run_id}) + "\n")
-        if self.maintenance_requires_major_upgrade():
-            raise OdooDatabaseUpdateError(
-                "A release module plan cannot execute a major-version conversion; use ordinary stopped-web maintenance for the crossing."
-            )
+        self.assert_database_matches_runtime_major()
         try:
             payload = load_plan(plan_file)
             declaration_file = self.release_declaration_file
@@ -2723,8 +2587,6 @@ with registry.cursor() as cr:
         # database, then explicitly construct the updating registry exactly once.
         command.append("--database=")
         command += ["--max-cron-threads=0"]
-        if self.local.openupgrade_enabled and self._uses_openupgrade_framework():
-            command += ["--load", "base,web,openupgrade_framework"]
         if resolved["install_modules"]:
             command += ["-i", ",".join(resolved["install_modules"])]
         if resolved["update_modules"]:
@@ -2952,7 +2814,6 @@ with registry.cursor() as cr:
                     addons_paths.append(auto_dir)
 
         # Ensure core addon roots are always considered for explicit updates
-        # (for example website refresh after OpenUpgrade).
         for core_root in (Path("/odoo/addons"), Path("/odoo/odoo/addons")):
             if core_root.is_dir() and core_root not in addons_paths:
                 addons_paths.append(core_root)
@@ -2985,19 +2846,11 @@ with registry.cursor() as cr:
             update_existing=False,
         )
 
-    def update_addons(self, explicit_modules: Sequence[str] | None = None, reason: str | None = None) -> None:
+    def update_addons(self, reason: str | None = None) -> None:
         mods_env = (self.local.update_modules or "").strip()
         desired: list[str]
         local_module_paths: dict[str, Path] | None = None
-        if explicit_modules is not None:
-            desired = [module_name.strip() for module_name in explicit_modules if module_name.strip()]
-            if not desired:
-                _logger.info("No explicit modules provided; skipping addon update.")
-                return
-            modules_source_label = "explicit module list"
-            if reason:
-                modules_source_label = f"{modules_source_label} ({reason})"
-        elif not mods_env or mods_env.upper() == "AUTO":
+        if not mods_env or mods_env.upper() == "AUTO":
             detected_module_paths = self._resolve_local_module_paths()
             local_module_paths = detected_module_paths
             local_modules = set(detected_module_paths)
@@ -3046,9 +2899,7 @@ with registry.cursor() as cr:
                 desired = [*desired, *installed_dependencies]
             modules_source_label = "ODOO_UPDATE_MODULES"
 
-        if explicit_modules is not None:
-            _logger.info("Updating addons: %s", ", ".join(desired))
-        elif reason:
+        if reason:
             _logger.info("Updating addons for %s: %s", reason, ", ".join(desired))
         else:
             _logger.info("Updating addons: %s", ", ".join(desired))
@@ -3136,8 +2987,6 @@ with registry.cursor() as cr:
             "--no-http",
         ]
         cmd_parts += self._odoo_runtime_connection_flags()
-        if self.local.openupgrade_enabled and self._uses_openupgrade_framework():
-            cmd_parts += ["--load", "base,web,openupgrade_framework"]
         if to_install:
             cmd_parts += ["-i", ",".join(to_install)]
         if to_update:
@@ -3158,234 +3007,7 @@ with registry.cursor() as cr:
         finally:
             self._reset_db_connection()
 
-    def _resolve_openupgrade_assets(self, *, require_framework: bool = True) -> tuple[list[Path], Path | None]:
-        addons_paths = self._resolve_addons_paths()
-        scripts_paths: list[Path] = []
-        explicit_scripts_path: Path | None = self.local.openupgrade_scripts_path
-        if explicit_scripts_path is not None:
-            if not explicit_scripts_path.is_dir():
-                raise OdooRestorerError(f"OPENUPGRADE_SCRIPTS_PATH not found: {explicit_scripts_path}")
-            scripts_paths.append(explicit_scripts_path)
-
-        framework_path: Path | None = None
-        candidate_scripts_paths: list[Path] = []
-        for base in addons_paths:
-            candidate_scripts_paths.append(base / "openupgrade_scripts_custom" / "scripts")
-            candidate_scripts_paths.append(base / "openupgrade_scripts" / "scripts")
-            candidate_framework = base / "openupgrade_framework"
-            if framework_path is None and candidate_framework.is_dir():
-                framework_path = candidate_framework
-
-            repo_candidate_paths = [base / "OpenUpgrade", base / "openupgrade"]
-            for repo_candidate in repo_candidate_paths:
-                candidate_scripts_paths.append(repo_candidate / "openupgrade_scripts_custom" / "scripts")
-                candidate_scripts_paths.append(repo_candidate / "openupgrade_scripts" / "scripts")
-                nested_framework = repo_candidate / "openupgrade_framework"
-                if framework_path is None and nested_framework.is_dir():
-                    framework_path = nested_framework
-
-        for candidate in candidate_scripts_paths:
-            if not candidate.is_dir():
-                continue
-            if candidate in scripts_paths:
-                continue
-            scripts_paths.append(candidate)
-
-        if self._is_native_20_upgrade():
-            try:
-                upgrade_util = resolve_upgrade_util(addons_paths)
-            except ValueError as error:
-                raise OdooRestorerError(str(error)) from error
-            scripts_paths = [upgrade_util, Path(__file__).with_name("nativeupgrade"), *scripts_paths]
-
-        if not scripts_paths:
-            raise OdooRestorerError(
-                "OpenUpgrade scripts not found. Ensure openupgrade_scripts is in the addons path "
-                "or available under an OpenUpgrade repo directory.",
-            )
-        if require_framework and framework_path is None:
-            raise OdooRestorerError(
-                "OpenUpgrade framework not found. Ensure openupgrade_framework is in the addons path.",
-            )
-        return scripts_paths, framework_path
-
-    @staticmethod
-    def _collect_openupgrade_modules(scripts_path: Path) -> list[str]:
-        module_names: list[str] = []
-        for entry in scripts_path.iterdir():
-            if not entry.is_dir():
-                continue
-            if entry.name.startswith("."):
-                continue
-            if any(path.suffix == ".py" for path in entry.rglob("*.py")):
-                module_names.append(entry.name)
-        return sorted(module_names)
-
-    def _openupgrade_target_version(self) -> str:
-        explicit = (self.local.openupgrade_target_version or "").strip()
-        if explicit:
-            return explicit
-        declared = (self.local.odoo_version or "").strip()
-        if _running_odoo_major() is None:
-            return declared
-        major = self.runtime_odoo_major()
-        return declared if declared.split(".", 1)[0] == str(major) else f"{major}.0"
-
-    def _is_native_20_upgrade(self) -> bool:
-        return self._openupgrade_target_version().split(".", 1)[0] == "20"
-
-    def _uses_openupgrade_framework(self, *, crossing: bool = False) -> bool:
-        requested = self.local.openupgrade_load_framework
-        enabled = requested if requested is not None else crossing or not self._is_native_20_upgrade()
-        if enabled and self._is_native_20_upgrade():
-            _, framework = self._resolve_openupgrade_assets(require_framework=True)
-            try:
-                manifest = ast.literal_eval((framework / "__manifest__.py").read_text()) if framework is not None else {}
-                version = manifest.get("version", "")
-                if not isinstance(version, str) or version.split(".", 1)[0] != self._openupgrade_target_version().split(".", 1)[0]:
-                    raise ValueError("framework target mismatch")
-            except (OSError, SyntaxError, ValueError, AttributeError) as error:
-                raise OdooRestorerError("Framework loading requires a matching target-series framework manifest.") from error
-        return enabled
-
-    def reset_openupgrade_versions(self) -> list[str]:
-        if self._is_native_20_upgrade():
-            raise OdooRestorerError("Native Odoo 20 upgrades preserve installed module versions; omit --reset-versions.")
-        scripts_paths, _ = self._resolve_openupgrade_assets()
-        module_names: list[str] = []
-        for scripts_path in scripts_paths:
-            module_names.extend(self._collect_openupgrade_modules(scripts_path))
-        module_names = sorted(set(module_names))
-        if not module_names:
-            _logger.info("No OpenUpgrade scripts detected; version reset skipped.")
-            return []
-        try:
-            conn = self.connect_to_db()
-        except psycopg2.Error as error:
-            raise OdooRestorerError(f"Failed to connect for OpenUpgrade reset: {error}") from error
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    "UPDATE ir_module_module SET latest_version = '0.0.0' WHERE name = ANY(%s)",
-                    (module_names,),
-                )
-            conn.commit()
-        except psycopg2.Error as error:
-            raise OdooRestorerError(f"Failed to reset module versions: {error}") from error
-        finally:
-            self._reset_db_connection()
-        _logger.info("Reset module versions for OpenUpgrade modules: %s", ", ".join(module_names))
-        return module_names
-
-    def run_openupgrade(self) -> None:
-        if not self.local.openupgrade_enabled:
-            return
-
-        target_version = self._openupgrade_target_version()
-        native_20 = self._is_native_20_upgrade()
-        framework = self._uses_openupgrade_framework(crossing=True)
-        scripts_paths, _ = self._resolve_openupgrade_assets(require_framework=framework)
-        if target_version:
-            self.os_env["OPENUPGRADE_TARGET_VERSION"] = target_version
-
-        odoo_bin = "/odoo/odoo-bin"
-        if not Path(odoo_bin).exists():
-            odoo_bin = f"{Path('/venv/bin/python')} /odoo/odoo-bin"
-
-        cmd_parts = [
-            odoo_bin,
-            "--stop-after-init",
-            "--no-http",
-            "-d",
-            self.local.db_name,
-            "--update",
-            "all",
-            "--load",
-            "base,web,openupgrade_framework" if framework else "base,web",
-            "--upgrade-path",
-            ",".join(str(path) for path in scripts_paths),
-        ]
-        if native_20:
-            install_modules, _ = self._resolve_install_modules()
-            if install_modules:
-                cmd_parts += ["--init", shlex.quote(",".join(install_modules))]
-            scripts = [
-                Path(value.strip()) for value in (self.local.openupgrade_pre_upgrade_scripts or "").split(",") if value.strip()
-            ]
-            for script in scripts:
-                if not script.is_absolute() or not script.is_file():
-                    raise OdooRestorerError(f"Pre-upgrade script must be an existing absolute file: {script}")
-            scripts.append(Path(__file__).with_name("prepare_core_references_20.py"))
-            cmd_parts += ["--pre-upgrade-scripts", shlex.quote(",".join(str(script) for script in scripts))]
-        cmd_parts += self._odoo_runtime_connection_flags()
-
-        generated_config_path = "/volumes/config/_generated.conf"
-        if Path(generated_config_path).exists():
-            cmd_parts += ["--config", generated_config_path]
-
-        _logger.info(
-            "Running OpenUpgrade with upgrade paths %s",
-            ",".join(str(path) for path in scripts_paths),
-        )
-        self._reset_db_connection()
-        try:
-            if self.local.copy_purpose:
-                self.prepare_credentials_before_registry(restored_copy=True)
-            self.run_command(" ".join(cmd_parts))
-        finally:
-            self._reset_db_connection()
-
-    def _should_refresh_website_after_openupgrade(self) -> bool:
-        target_version = self._openupgrade_target_version()
-        if not target_version:
-            return False
-        major_version = target_version.split(".", 1)[0]
-        return major_version == "19"
-
-    def _reset_website_snippets_inheritance(self) -> None:
-        try:
-            conn = self.connect_to_db()
-        except psycopg2.Error as error:
-            raise OdooRestorerError(f"Failed to connect for website snippets reset: {error}") from error
-
-        with conn.cursor() as cursor:
-            cursor.execute(
-                "SELECT view.id, view.inherit_id, parent_data.module, parent_data.name "
-                "FROM ir_ui_view AS view "
-                "JOIN ir_model_data AS data ON data.model = 'ir.ui.view' AND data.res_id = view.id "
-                "LEFT JOIN ir_model_data AS parent_data "
-                "  ON parent_data.model = 'ir.ui.view' AND parent_data.res_id = view.inherit_id "
-                "WHERE data.module = 'website' AND data.name = 'snippets'",
-            )
-            row = cursor.fetchone()
-            if not row:
-                _logger.warning("website.snippets view not found; skipping inheritance reset.")
-                return
-            view_id, inherit_id, parent_module, parent_name = row
-            if not inherit_id:
-                _logger.info("website.snippets already has no parent view; no reset needed.")
-                return
-            if parent_module is None:
-                _logger.warning(
-                    "website.snippets parent view has no XML ID; cannot confirm it is web_editor.snippets. "
-                    "Skipping inheritance reset to avoid clearing customizations."
-                )
-                return
-            elif parent_module != "web_editor" or parent_name != "snippets":
-                _logger.info(
-                    "website.snippets inherits %s.%s; leaving inheritance intact.",
-                    parent_module,
-                    parent_name,
-                )
-                return
-            cursor.execute("UPDATE ir_ui_view SET inherit_id = NULL WHERE id = %s", (view_id,))
-        conn.commit()
-        self._reset_db_connection()
-        _logger.info("Reset website.snippets inherit_id to base view before upgrade.")
-
     def run_restore(self, do_sanitize: bool = True) -> None:
-        if self.os_env.get("ODOO_MIGRATION_DIAGNOSTIC_REPORT"):
-            raise OdooRestorerError("Use the saved19 diagnostic driver; ordinary restore cannot retain diagnostic results.")
         self._resolve_local_module_paths()
         self._require_upstream()
         self._assert_filestore_capacity()
@@ -3438,7 +3060,6 @@ with registry.cursor() as cr:
             self.overwrite_database(backup_path)
             database_restored = True
             _logger.info("Database overwrite completed.")
-            # Clear credentials before any Odoo code (OpenUpgrade, install hooks) runs against the copy.
             self.prepare_credentials_before_registry(restored_copy=True, do_sanitize=do_sanitize)
             filestore_waited = True
             filestore_returncode = filestore_process.wait()
@@ -3468,33 +3089,11 @@ with registry.cursor() as cr:
         self.block_outgoing_mail_outside_production()
         self.ensure_admin_user()
 
-    def run_prepared_openupgrade(self, *, restored_copy: bool = False, do_sanitize: bool = False) -> None:
-        self.snapshot_module_states_before_openupgrade()
-        self.run_openupgrade()
-        if self.os_env.get("ODOO_MIGRATION_DIAGNOSTIC_REPORT"):
-            raise OdooRestorerError("Diagnostic upgrade finished; inspect its report. This is not a completed restore.")
-        self.prepare_credentials_before_registry(restored_copy=restored_copy, do_sanitize=do_sanitize)
-
     def prepare_restored_modules(self, *, do_sanitize: bool) -> None:
-        if self.local.openupgrade_enabled:
-            self.run_prepared_openupgrade(restored_copy=True, do_sanitize=do_sanitize)
-
-        skip_update = self.local.openupgrade_enabled and self.local.openupgrade_skip_update_addons
-        if not skip_update:
-            self.update_addons(reason="restore upgrade")
-            self.prepare_credentials_before_registry(restored_copy=True, do_sanitize=do_sanitize)
+        self.update_addons(reason="restore upgrade")
+        self.prepare_credentials_before_registry(restored_copy=True, do_sanitize=do_sanitize)
         self.install_addons(reason="restore install")
-
-        if skip_update:
-            _logger.info("OpenUpgrade enabled; skipping update_addons per OPENUPGRADE_SKIP_UPDATE_ADDONS.")
-            if self._should_refresh_website_after_openupgrade():
-                self._reset_website_snippets_inheritance()
-                self.update_addons(
-                    explicit_modules=["website"],
-                    reason="OpenUpgrade 19 website refresh",
-                )
         self.connect_to_db()
-        self.reconcile_missing_manifest_install_queue()
         self.assert_install_queue_is_resolvable()
 
         self.prepare_credentials_before_registry(restored_copy=True, do_sanitize=do_sanitize)
@@ -3512,7 +3111,6 @@ class InProcessMaintenanceRunner(OdooDataWorkflowRunner):
         exec(compile(script, f"<maintenance: {label}>", "exec"), {})
 
     def finish_planned_maintenance(self, resolved: dict[str, Any], updated_modules: list[str]) -> None:
-        self.reconcile_missing_manifest_install_queue()
         self.assert_install_queue_is_resolvable()
         self.apply_environment_overrides()
         self.block_outgoing_mail_outside_production()
