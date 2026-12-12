@@ -517,12 +517,6 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
 
         self.assertEqual(runner.os_env["PYTHONPATH"], "/volumes/scripts:/opt/custom")
 
-    @staticmethod
-    def _running_odoo(directory: str, major: int) -> Path:
-        release = Path(directory) / "release.py"
-        release.write_text(f"FINAL = 'final'\nversion_info = ({major}, 0, 0, FINAL, 0, '')\n")
-        return release
-
     def test_maintenance_refuses_a_database_the_image_cannot_run(self) -> None:
         for declared, running, installed, message in (
             (None, 20, "19.0.1.3", "different Odoo major"),
@@ -561,6 +555,42 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
                     self.assertEqual(odoo_data_workflows.main(["--update-only"]), odoo_data_workflows.ExitCode.BOOTSTRAP_FAILED)
                     boundary.assert_not_called()
                     update.assert_not_called()
+
+    def test_planned_maintenance_validates_the_plan_then_commits_credentials_before_odoo(self) -> None:
+        settings = self._local_settings()
+        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
+        resolved = {"install_modules": [], "update_modules": ["cm_website"]}
+        plan = Path("/fixture/plan.json")
+        events: list[str] = []
+
+        def fail_process(command: list[str], **_kwargs: Any) -> None:
+            self.assertEqual(events, ["credentials", "preflight"])
+            raise subprocess.CalledProcessError(1, command)
+
+        with (
+            patch.object(runner, "assert_database_matches_runtime_major"),
+            patch.object(
+                odoo_data_workflows, "load_plan", return_value={"candidate_manifest": {"release_compatibility": {}}}
+            ) as load_plan,
+            patch.object(odoo_data_workflows, "verify_image_declaration"),
+            patch.object(odoo_data_workflows, "resolve_plan", return_value=resolved),
+            patch.object(runner, "_module_states_by_name", return_value={}),
+            patch.object(runner, "release_module_graph", return_value={}),
+            patch.object(runner, "module_update_witnesses", return_value={}),
+            patch.object(runner, "prepare_credentials_before_registry", side_effect=lambda: events.append("credentials")),
+            patch.object(runner, "_ensure_odoo_shell_preflight", side_effect=lambda: events.append("preflight")),
+            patch.object(runner, "_odoo_shell_command", return_value=["odoo", "shell", "-d", settings.db_name]),
+            patch.object(odoo_data_workflows.subprocess, "run", side_effect=fail_process) as run_process,
+        ):
+            with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
+                runner.run_planned_post_deploy_maintenance(plan)
+            run_process.assert_called_once()
+            events.clear()
+            load_plan.side_effect = ValueError("invalid plan")
+            with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
+                runner.run_planned_post_deploy_maintenance(plan)
+            self.assertEqual(events, [])
+            run_process.assert_called_once()
 
     def test_post_deploy_maintenance_runs_overrides_and_service_user_provisioning(self) -> None:
         calls: list[str] = []
@@ -863,11 +893,10 @@ class DataWorkflowGuardTests(unittest.TestCase):
         run_restore.assert_not_called()
         self.assertEqual(self.lock_path.read_text(encoding="utf-8"), "pid=1\n")
 
-    def _restore_runner(self, **setting_overrides: object) -> tuple[Any, MagicMock]:
+    def _restore_runner(self) -> tuple[Any, MagicMock]:
         environment = {
             **self._LOCAL_ENVIRONMENT,
             "ODOO_DATA_WORKFLOW_LOCK_FILE": str(self.lock_path),
-            **setting_overrides,
         }
         settings = odoo_data_workflows.LocalServerSettings(**environment)
         upstream = odoo_data_workflows.UpstreamServerSettings(**self._UPSTREAM_ENVIRONMENT)
@@ -908,18 +937,18 @@ class DataWorkflowGuardTests(unittest.TestCase):
 
     def test_restore_drops_the_restored_database_when_preparation_fails(self) -> None:
         failures = (
-            ("credential boundary", {}, "prepare_credentials_before_registry", odoo_data_workflows.OdooDatabaseUpdateError),
-            ("filestore permissions", {}, "normalize_filestore_permissions", PermissionError),
-            ("addon install", {}, "install_addons", odoo_data_workflows.OdooRestorerError),
-            ("addon update", {}, "update_addons", odoo_data_workflows.OdooRestorerError),
-            ("install queue", {}, "assert_install_queue_is_resolvable", odoo_data_workflows.OdooDatabaseUpdateError),
-            ("environment overrides", {}, "apply_environment_overrides", odoo_data_workflows.OdooDatabaseUpdateError),
-            ("admin hardening", {}, "ensure_admin_user", odoo_data_workflows.OdooRestorerError),
-            ("interrupt", {}, "update_addons", KeyboardInterrupt),
+            ("credential boundary", "prepare_credentials_before_registry", odoo_data_workflows.OdooDatabaseUpdateError),
+            ("filestore permissions", "normalize_filestore_permissions", PermissionError),
+            ("addon install", "install_addons", odoo_data_workflows.OdooRestorerError),
+            ("addon update", "update_addons", odoo_data_workflows.OdooRestorerError),
+            ("install queue", "assert_install_queue_is_resolvable", odoo_data_workflows.OdooDatabaseUpdateError),
+            ("environment overrides", "apply_environment_overrides", odoo_data_workflows.OdooDatabaseUpdateError),
+            ("admin hardening", "ensure_admin_user", odoo_data_workflows.OdooRestorerError),
+            ("interrupt", "update_addons", KeyboardInterrupt),
         )
-        for step_label, setting_overrides, failing_step, error_type in failures:
+        for step_label, failing_step, error_type in failures:
             with self.subTest(step_label):
-                runner, drop_database = self._restore_runner(**setting_overrides)
+                runner, drop_database = self._restore_runner()
                 getattr(runner, failing_step).side_effect = error_type(f"{step_label} failed")
 
                 with self.assertRaises(error_type):
@@ -1722,9 +1751,7 @@ class UpdateAddonsModuleDetectionTests(unittest.TestCase):
         manifest = {"name": module_name, "depends": list(depends)}
         (module_path / manifest_name).write_text(repr(manifest), encoding="utf-8")
 
-    def _update(
-        self, *, installed_modules: set[str], update_modules: str | None = None, explicit_modules: list[str] | None = None
-    ) -> MagicMock:
+    def _update(self, *, installed_modules: set[str], update_modules: str | None = None) -> MagicMock:
         settings_values: dict[str, object] = {
             "ODOO_DB_HOST": "database",
             "ODOO_DB_USER": "odoo",
@@ -1742,7 +1769,7 @@ class UpdateAddonsModuleDetectionTests(unittest.TestCase):
             patch.object(runner, "_installed_modules", return_value=installed_modules),
             patch.object(runner, "_apply_module_updates") as apply_module_updates,
         ):
-            runner.update_addons(explicit_modules=explicit_modules)
+            runner.update_addons()
         return apply_module_updates
 
     def test_auto_updates_installed_local_modules_and_their_uninstalled_local_dependencies(self) -> None:
@@ -1781,14 +1808,6 @@ class UpdateAddonsModuleDetectionTests(unittest.TestCase):
 
         apply_module_updates.assert_called_once()
         self.assertEqual(list(apply_module_updates.call_args.args[0]), ["tenant_core", "tenant_helper"])
-
-    def test_explicit_modules_override_configured_modules(self) -> None:
-        apply_module_updates = self._update(
-            installed_modules=set(), update_modules="tenant_unused", explicit_modules=["website", " "]
-        )
-
-        apply_module_updates.assert_called_once()
-        self.assertEqual(list(apply_module_updates.call_args.args[0]), ["website"])
 
 
 class EnsureAdminUserTests(unittest.TestCase):

@@ -2846,19 +2846,11 @@ with registry.cursor() as cr:
             update_existing=False,
         )
 
-    def update_addons(self, explicit_modules: Sequence[str] | None = None, reason: str | None = None) -> None:
+    def update_addons(self, reason: str | None = None) -> None:
         mods_env = (self.local.update_modules or "").strip()
         desired: list[str]
         local_module_paths: dict[str, Path] | None = None
-        if explicit_modules is not None:
-            desired = [module_name.strip() for module_name in explicit_modules if module_name.strip()]
-            if not desired:
-                _logger.info("No explicit modules provided; skipping addon update.")
-                return
-            modules_source_label = "explicit module list"
-            if reason:
-                modules_source_label = f"{modules_source_label} ({reason})"
-        elif not mods_env or mods_env.upper() == "AUTO":
+        if not mods_env or mods_env.upper() == "AUTO":
             detected_module_paths = self._resolve_local_module_paths()
             local_module_paths = detected_module_paths
             local_modules = set(detected_module_paths)
@@ -2907,9 +2899,7 @@ with registry.cursor() as cr:
                 desired = [*desired, *installed_dependencies]
             modules_source_label = "ODOO_UPDATE_MODULES"
 
-        if explicit_modules is not None:
-            _logger.info("Updating addons: %s", ", ".join(desired))
-        elif reason:
+        if reason:
             _logger.info("Updating addons for %s: %s", reason, ", ".join(desired))
         else:
             _logger.info("Updating addons: %s", ", ".join(desired))

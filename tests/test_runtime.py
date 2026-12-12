@@ -2559,7 +2559,7 @@ sources = [
                 .replace(
                     'install_modules = ["opw_custom"]',
                     """install_modules = ["opw_custom"]
-runtime_env = { ODOO_VERSION = "18.0", ODOO_BASE_RUNTIME_IMAGE = "ghcr.io/example/runtime:18.0-runtime", ODOO_BASE_DEVTOOLS_IMAGE = "ghcr.io/example/devtools:18.0-devtools", ODOO_ADDON_REPOSITORIES = "example/stale-addon@main", OPENUPGRADE_ADDON_REPOSITORY = "example/stale-openupgrade@main", OPENUPGRADELIB_INSTALL_SPEC = "example-stale-spec", ODOO_PYTHON_SYNC_SKIP_ADDONS = "stale_skip", ODOO_MASTER_PASSWORD = "stack-private-value" }""",
+runtime_env = { ODOO_VERSION = "18.0", ODOO_BASE_RUNTIME_IMAGE = "ghcr.io/example/runtime:18.0-runtime", ODOO_BASE_DEVTOOLS_IMAGE = "ghcr.io/example/devtools:18.0-devtools", ODOO_ADDON_REPOSITORIES = "example/stale-addon@main", OPENUPGRADELIB_INSTALL_SPEC = "example-stale-spec", ODOO_PYTHON_SYNC_SKIP_ADDONS = "stale_skip", ODOO_MASTER_PASSWORD = "stack-private-value" }""",
                 )
                 .replace(
                     "[contexts.opw.instances.local]",
@@ -2829,6 +2829,97 @@ base_devtools_image = "ghcr.io/example/manifest:19.0-devtools"
                 manifest.build.base_devtools_image,
             ),
         )
+
+    def test_publish_and_check_build_the_selected_addon_source_at_one_commit(self) -> None:
+        for mode in ("publish", "check"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                manifest, _ = self._prepare_artifact_check(root)
+                runtime = root / "runtime-repo"
+                tenant = root / "tenant-repo"
+                (tenant / "artifact-inputs.toml").write_text(
+                    'schema_version = 1\nsources = [{ repository = "example/addon", selector = "main" }]\n'
+                )
+                self._configure_publish_runtime_payload(
+                    instance="local", environment={"ODOO_ADDON_REPOSITORIES": "example/stale-addon@" + "5" * 40}
+                )
+                expected_sources = {("example/addon", "6" * 40)}
+                for repository in (runtime, tenant):
+                    subprocess.run(["git", "add", "."], cwd=repository, check=True, capture_output=True)
+                    subprocess.run(["git", "commit", "--allow-empty", "-qm", "selected inputs"], cwd=repository, check=True)
+                runtime_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runtime, text=True).strip()
+                planned_sources: list[tuple[str, str]] = []
+
+                def execute(
+                    *,
+                    command: list[str],
+                    sources: list[tuple[str, str]],
+                    expected: set[tuple[str, str]],
+                    **_kwargs: object,
+                ) -> None:
+                    if command[:3] == ["docker", "buildx", "bake"]:
+                        bake_file = Path(command[command.index("--file") + 1])
+                        bake = json.loads(bake_file.read_text())["target"]
+                        context = bake_file.parent
+                        arguments = bake["production"]["args"]
+                        self._write_dependency_evidence_for_command(
+                            ["--output", bake["evidence"]["output"][0], "--platform", "linux/amd64", str(context)]
+                        )
+                    elif command[:3] == ["docker", "buildx", "build"] and "--metadata-file" in command:
+                        context = Path(command[-1])
+                        arguments = dict(
+                            command[index + 1].split("=", 1) for index, value in enumerate(command) if value == "--build-arg"
+                        )
+                        self._write_artifact_build_outputs_for_command(command)
+                    else:
+                        self._write_artifact_build_outputs_for_command(command)
+                        return
+                    sources.extend(local_runtime.parse_artifact_source_repository_entries(arguments["ODOO_ADDON_REPOSITORIES"]))
+                    inventory = json.loads((context / "release-inventory-inputs.json").read_text())
+                    self.assertEqual(
+                        {
+                            (source["repository"], source["commit"])
+                            for source in inventory["sources"]
+                            if source["input_name"].startswith("addon:")
+                        },
+                        expected,
+                    )
+
+                with (
+                    mock.patch("odoo_devkit.runtime.__file__", str(runtime / "odoo_devkit/runtime.py")),
+                    mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"),
+                    mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"),
+                    mock.patch(
+                        "odoo_devkit.local_runtime.resolve_base_image_provenance",
+                        side_effect=self._resolve_base_image_provenance_fixture,
+                    ),
+                    mock.patch("odoo_devkit.local_runtime.resolve_source_repository_ref_to_git_sha", return_value="6" * 40),
+                    mock.patch(
+                        "odoo_devkit.local_runtime.run_command",
+                        side_effect=partial(execute, sources=planned_sources, expected=expected_sources),
+                    ),
+                ):
+                    if mode == "check":
+                        payload = run_native_runtime_check_artifact(
+                            manifest=replace(manifest, devkit_repo=manifest.runtime_repo),
+                            devkit_commit=runtime_commit,
+                            output_file=None,
+                            no_cache=False,
+                            platforms=("linux/amd64",),
+                        )
+                    else:
+                        payload = run_native_runtime_publish(
+                            manifest=manifest,
+                            image_repository="ghcr.io/example/artifact",
+                            image_tag="candidate",
+                            output_file=None,
+                            no_cache=False,
+                            platforms=("linux/amd64",),
+                        )
+                self.assertCountEqual(planned_sources, expected_sources)
+                addon_sources = payload["addon_sources"]
+                assert isinstance(addon_sources, list)
+                self.assertEqual({(source["repository"], source["ref"]) for source in addon_sources}, expected_sources)
 
     def test_manifest_repository_must_be_an_owner_name_slug(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
