@@ -13,13 +13,13 @@ import types
 import unittest
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, closing, contextmanager
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from pydantic import SecretStr, ValidationError
-from test_upgrade_paths import HELPERS
 
 from odoo_devkit.local_runtime import load_environment_from_explicit_payload
 
@@ -204,7 +204,6 @@ class UpstreamRestoreFailureTests(unittest.TestCase):
                     install_addons=MagicMock(),
                     update_addons=MagicMock(),
                     connect_to_db=MagicMock(return_value=runner.local.db_conn),
-                    reconcile_missing_manifest_install_queue=MagicMock(),
                     assert_install_queue_is_resolvable=MagicMock(),
                     apply_environment_overrides=MagicMock(),
                     ensure_admin_user=MagicMock(),
@@ -518,394 +517,61 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
 
         self.assertEqual(runner.os_env["PYTHONPATH"], "/volumes/scripts:/opt/custom")
 
-    def test_crossing_refuses_release_plan_before_any_plan_or_registry_work(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.odoo_version = "20.0"
-        settings.openupgrade_source_version = "19.0"
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        connection = MagicMock()
-        connection.cursor.return_value.__enter__.return_value.fetchone.return_value = None
-        connection.cursor.return_value.__enter__.return_value.fetchall.return_value = [("base", "19.0.1.0")]
-        with (
-            patch.object(runner, "connect_to_db", return_value=connection),
-            patch.object(odoo_data_workflows, "load_plan") as load_plan,
-            patch.object(runner, "prepare_credentials_before_registry") as boundary,
-            patch.object(runner, "run_openupgrade") as upgrade,
-        ):
-            runner.os_env["ODOO_RELEASE_MODULE_PLAN_FILE"] = "/fixture/plan.json"
-            for action in (
-                runner.run_post_deploy_maintenance,
-                lambda: runner.run_planned_post_deploy_maintenance(Path("/fixture/plan.json")),
-            ):
-                with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                    action()
-            load_plan.assert_not_called()
-            boundary.assert_not_called()
-            upgrade.assert_not_called()
-
-    def test_major_upgrade_refuses_unknown_source_and_unverified_target(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.odoo_version = "20.0"
-        settings.openupgrade_source_version = "19.0"
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        connection = MagicMock()
-        cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = None
-        with (
-            patch.object(runner, "connect_to_db", return_value=connection),
-            patch.object(runner, "prepare_credentials_before_registry") as boundary,
-            patch.object(runner, "run_openupgrade") as upgrade,
-            patch.object(runner, "set_major_upgrade_pending"),
-            patch.object(runner, "snapshot_module_states_before_openupgrade"),
-            patch.object(runner, "install_addons") as install,
-        ):
-            for rows in (
-                [],
-                [("base", None)],
-                [("base", "")],
-                [("base", "18.0.1.0")],
-                [("base", "20.0.1.0"), ("tenant", "19.0.1.0")],
-            ):
-                cursor.fetchall.return_value = rows
-                with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                    runner.run_post_deploy_maintenance()
-            boundary.assert_not_called()
-            upgrade.assert_not_called()
-            cursor.fetchall.side_effect = [[("base", "19.0.1.0")], []]
-            with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                runner.run_post_deploy_maintenance()
-            upgrade.assert_called_once()
-            install.assert_not_called()
-
-    def test_failed_end_refuses_retries_even_after_all_versions_committed_and_selector_removed(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.odoo_version = "20.0"
-        settings.openupgrade_source_version = "19.0"
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        with closing(sqlite3.connect(":memory:")) as database:
-            database.executescript(
-                "CREATE TABLE ir_config_parameter(key TEXT PRIMARY KEY, value TEXT);"
-                "CREATE TABLE ir_module_module(name TEXT, latest_version TEXT, state TEXT);"
-                "INSERT INTO ir_module_module VALUES ('base', '19.0.1.0', 'installed'), ('tenant', '19.0.1.0', 'installed');"
-            )
-
-            def fail_after_base_commit() -> None:
-                database.execute("UPDATE ir_module_module SET latest_version = '20.0.1.0'")
-                database.commit()
-                raise odoo_data_workflows.OdooRestorerError("planted migration failure")
-
-            with (
-                patch.object(runner, "connect_to_db", return_value=_BoundaryConnection(database)),
-                patch.object(runner, "prepare_credentials_before_registry") as boundary,
-                patch.object(runner, "run_openupgrade", side_effect=fail_after_base_commit) as upgrade,
-                patch.object(runner, "install_addons") as install,
-                patch.object(runner, "update_addons") as update,
-                patch.object(runner, "apply_environment_overrides") as settings_shell,
-            ):
-                with self.assertRaises(odoo_data_workflows.OdooRestorerError):
-                    runner.run_post_deploy_maintenance()
-                upgrade.assert_called_once()
-                boundary.reset_mock()
-                settings.openupgrade_source_version = None
-                for action in (
-                    runner.run_post_deploy_maintenance,
-                    lambda: runner.run_planned_post_deploy_maintenance(Path("/fixture/plan.json")),
-                ):
-                    with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                        action()
-                upgrade.assert_called_once()
-                boundary.assert_not_called()
-                install.assert_not_called()
-                update.assert_not_called()
-                settings_shell.assert_not_called()
-
-    def test_successful_conversion_clears_pending_before_followup_maintenance(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.odoo_version = "20.0"
-        settings.openupgrade_source_version = "19.0"
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        events: list[str] = []
-        snapshot = runner.snapshot_module_states_before_openupgrade
-
-        def capture_snapshot() -> None:
-            events.append("snapshot")
-            snapshot()
-
-        with TemporaryDirectory() as directory:
-            database_path = Path(directory) / "source.db"
-            with sqlite3.connect(database_path) as database:
-                database.executescript(
-                    "CREATE TABLE ir_config_parameter(key TEXT PRIMARY KEY, value TEXT);"
-                    "CREATE TABLE ir_module_module(name TEXT, latest_version TEXT, state TEXT);"
-                    "INSERT INTO ir_module_module VALUES ('base', '19.0.1.0', 'installed'), ('retired', '19.0.1.0', 'installed');"
-                )
-
-            def connect(_database: str) -> _BoundaryConnection:
-                return _BoundaryConnection(sqlite3.connect(database_path), owns_connection=True)
-
-            def upgrade() -> None:
-                events.append("upgrade")
-                with sqlite3.connect(database_path) as writer:
-                    self.assertIsNotNone(
-                        writer.execute(
-                            "SELECT value FROM ir_config_parameter WHERE key = ?",
-                            (odoo_data_workflows.PENDING_MAJOR_UPGRADE_PARAMETER,),
-                        ).fetchone()
-                    )
-                    writer.execute("UPDATE ir_module_module SET latest_version = '20.0.1.0' WHERE name = 'base'")
-                    writer.execute("UPDATE ir_module_module SET state = 'uninstalled' WHERE name = 'retired'")
-
-            with ExitStack() as stack:
-                stack.enter_context(patch.object(runner, "_connect_with_retry", side_effect=connect))
-                conversion = stack.enter_context(patch.object(runner, "run_openupgrade", side_effect=upgrade))
-                stack.enter_context(patch.object(runner, "snapshot_module_states_before_openupgrade", side_effect=capture_snapshot))
-                for method in ("prepare_credentials_before_registry", "install_addons", "update_addons"):
-                    stack.enter_context(
-                        patch.object(runner, method, side_effect=lambda *args, _name=method, **kwargs: events.append(_name))
-                    )
-                for name in (
-                    "reconcile_missing_manifest_install_queue",
-                    "assert_install_queue_is_resolvable",
-                    "apply_environment_overrides",
-                    "block_outgoing_mail_outside_production",
-                    "ensure_admin_user",
-                    "assert_core_schema_healthy",
-                    "ensure_gpt_users",
-                ):
-                    stack.enter_context(patch.object(runner, name))
-                runner.run_post_deploy_maintenance()
-                self.assertEqual(
-                    events,
-                    [
-                        "prepare_credentials_before_registry",
-                        "snapshot",
-                        "upgrade",
-                        "prepare_credentials_before_registry",
-                        "install_addons",
-                    ],
-                )
-                with sqlite3.connect(database_path) as reader:
-                    self.assertIsNone(
-                        reader.execute(
-                            "SELECT value FROM ir_config_parameter WHERE key = ?",
-                            (odoo_data_workflows.PENDING_MAJOR_UPGRADE_PARAMETER,),
-                        ).fetchone()
-                    )
-                events.clear()
-                runner.run_post_deploy_maintenance()
-                self.assertEqual(events, ["prepare_credentials_before_registry", "update_addons", "install_addons"])
-                conversion.assert_called_once()
-            runner._reset_db_connection()
-
-    def test_conversion_selection_requires_enabled_matching_target_runtime(self) -> None:
-        for enabled, source, target, runtime in (
-            (False, "19.0", "20.0", "20.0"),
-            (True, "18.0", "20.0", "20.0"),
-            (True, "19.0", "19.0", "20.0"),
-            (True, "19.0", "20.0", "19.0"),
-            (True, "19.0", "20.0", None),
-        ):
-            with self.subTest(enabled=enabled, source=source, target=target, runtime=runtime):
-                settings = self._local_settings()
-                settings.openupgrade_enabled = enabled
-                settings.openupgrade_source_version = source
-                settings.openupgrade_target_version = target
-                settings.odoo_version = runtime
-                runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-                with (
-                    patch.object(runner, "major_upgrade_is_pending", return_value=False),
-                    patch.object(runner, "connect_to_db") as connect,
-                ):
-                    with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                        runner.run_post_deploy_maintenance()
-                    connect.assert_not_called()
-
-    def _runtime_runner(
-        self, *, declared: str | None, source: str | None, base: str
-    ) -> tuple[odoo_data_workflows.OdooDataWorkflowRunner, MagicMock]:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = source is not None
-        settings.openupgrade_source_version = source
-        settings.openupgrade_target_version = "20.0" if source else None
-        settings.odoo_version = declared
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        connection = MagicMock()
-        cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = None
-        cursor.fetchall.return_value = [("base", base)]
-        return runner, connection
-
     @staticmethod
     def _running_odoo(directory: str, major: int) -> Path:
         release = Path(directory) / "release.py"
         release.write_text(f"FINAL = 'final'\nversion_info = ({major}, 0, 0, FINAL, 0, '')\n")
         return release
 
-    def test_running_odoo_major_selects_conversion_without_odoo_version(self) -> None:
-        for declared in (None, "20.0"):
-            with self.subTest(declared=declared), TemporaryDirectory() as directory:
-                runner, connection = self._runtime_runner(declared=declared, source="19.0", base="19.0.1.3")
-                with (
-                    patch.object(odoo_data_workflows, "ODOO_RELEASE_FILE", self._running_odoo(directory, 20)),
-                    patch.object(runner, "connect_to_db", return_value=connection),
-                ):
-                    self.assertTrue(runner.maintenance_requires_major_upgrade())
-
-    def test_running_odoo_major_guards_unselected_crossing_without_odoo_version(self) -> None:
-        with TemporaryDirectory() as directory:
-            release = self._running_odoo(directory, 20)
-            for base, refused in (("19.0.1.3", True), ("20.0.1.3", False)):
-                with self.subTest(base=base):
-                    runner, connection = self._runtime_runner(declared=None, source=None, base=base)
-                    with (
-                        patch.object(odoo_data_workflows, "ODOO_RELEASE_FILE", release),
-                        patch.object(runner, "connect_to_db", return_value=connection),
-                    ):
-                        if refused:
-                            with self.assertRaisesRegex(odoo_data_workflows.OdooDatabaseUpdateError, "differs from the runtime"):
-                                runner.maintenance_requires_major_upgrade()
-                        else:
-                            self.assertFalse(runner.maintenance_requires_major_upgrade())
-
-    def test_running_odoo_is_the_default_upgrade_target_without_odoo_version(self) -> None:
-        with TemporaryDirectory() as directory:
-            runner, connection = self._runtime_runner(declared=None, source="19.0", base="19.0.1.3")
-            runner.local.openupgrade_target_version = None
-            with (
-                patch.object(odoo_data_workflows, "ODOO_RELEASE_FILE", self._running_odoo(directory, 20)),
-                patch.object(runner, "connect_to_db", return_value=connection),
-            ):
-                self.assertEqual(runner._openupgrade_target_version(), "20.0")
-                self.assertTrue(runner.maintenance_requires_major_upgrade())
-
-    def test_odoo_version_disagreeing_with_running_odoo_refuses(self) -> None:
-        for source in (None, "19.0"):
-            with self.subTest(source=source), TemporaryDirectory() as directory:
-                runner, connection = self._runtime_runner(declared="19.0", source=source, base="19.0.1.3")
-                with (
-                    patch.object(odoo_data_workflows, "ODOO_RELEASE_FILE", self._running_odoo(directory, 20)),
-                    patch.object(runner, "connect_to_db", return_value=connection),
-                ):
-                    with self.assertRaisesRegex(odoo_data_workflows.OdooDatabaseUpdateError, "disagrees with the running Odoo 20"):
-                        runner.maintenance_requires_major_upgrade()
-
-    def test_unknown_runtime_refuses_maintenance(self) -> None:
-        for source in (None, "19.0"):
-            with self.subTest(source=source), TemporaryDirectory() as directory:
-                runner, connection = self._runtime_runner(declared=None, source=source, base="19.0.1.3")
-                with (
-                    patch.object(odoo_data_workflows, "ODOO_RELEASE_FILE", Path(directory) / "missing.py"),
-                    patch.object(runner, "connect_to_db", return_value=connection),
-                ):
-                    with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                        runner.maintenance_requires_major_upgrade()
-
-    def test_unselected_and_diagnostic_crossings_refuse_all_maintenance_before_changes(self) -> None:
-        for source, diagnostic in ((None, None), ("19.0", "/private/diagnostic.jsonl")):
-            with self.subTest(source=source, diagnostic=diagnostic):
+    def test_maintenance_refuses_a_database_the_image_cannot_run(self) -> None:
+        for declared, running, installed, message in (
+            (None, 20, "19.0.1.3", "different Odoo major"),
+            (None, 20, None, "Cannot verify"),
+            (None, 20, "", "Cannot verify"),
+            ("19.0", 20, "19.0.1.3", "disagrees with the running Odoo 20"),
+            (None, None, "20.0.1.3", "Cannot determine"),
+        ):
+            with self.subTest(declared=declared, running=running, installed=installed), TemporaryDirectory() as directory:
                 settings = self._local_settings()
-                settings.openupgrade_enabled = True
-                settings.odoo_version = "20.0"
-                settings.openupgrade_source_version = source
+                settings.odoo_version = declared
                 runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-                if diagnostic:
-                    runner.os_env["ODOO_MIGRATION_DIAGNOSTIC_REPORT"] = diagnostic
+                release = Path(directory) / "release.py"
+                if running is not None:
+                    release.write_text(f"FINAL = 'final'\nversion_info = ({running}, 0, 0, FINAL, 0, '')\n")
                 connection = MagicMock()
-                cursor = connection.cursor.return_value.__enter__.return_value
-                cursor.fetchone.return_value = None
-                cursor.fetchall.return_value = [("base", "19.0.1.0")]
+                connection.cursor.return_value.__enter__.return_value.fetchone.return_value = (installed,)
                 with (
-                    patch.object(runner, "connect_to_db", return_value=connection),
-                    patch.object(runner, "prepare_credentials_before_registry") as boundary,
-                    patch.object(runner, "set_major_upgrade_pending") as pending,
-                    patch.object(runner, "install_addons") as install,
-                    patch.object(runner, "update_addons") as update,
+                    patch.object(odoo_data_workflows, "ODOO_RELEASE_FILE", release),
                     patch.object(odoo_data_workflows, "LocalServerSettings", return_value=settings),
                     patch.object(odoo_data_workflows, "UpstreamServerSettings", return_value=None),
                     patch.object(odoo_data_workflows, "OdooDataWorkflowRunner", return_value=runner),
+                    patch.object(runner, "connect_to_db", return_value=connection),
                     patch.object(runner, "_resolve_local_module_paths"),
                     patch.object(runner, "acquire_data_workflow_lock"),
                     patch.object(runner, "release_data_workflow_lock"),
+                    patch.object(runner, "prepare_credentials_before_registry") as boundary,
+                    patch.object(runner, "update_addons") as update,
                 ):
                     for action in (
                         runner.run_post_deploy_maintenance,
-                        lambda selected_runner=runner: selected_runner.run_planned_post_deploy_maintenance(
-                            Path("/fixture/plan.json")
-                        ),
+                        partial(runner.run_planned_post_deploy_maintenance, Path("/fixture/plan.json")),
                     ):
-                        with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
+                        with self.assertRaisesRegex(odoo_data_workflows.OdooDatabaseUpdateError, message):
                             action()
                     self.assertEqual(odoo_data_workflows.main(["--update-only"]), odoo_data_workflows.ExitCode.BOOTSTRAP_FAILED)
                     boundary.assert_not_called()
-                    pending.assert_not_called()
-                    install.assert_not_called()
                     update.assert_not_called()
-
-    def test_update_only_refuses_selected_crossing_without_starting_odoo(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.odoo_version = "20.0"
-        settings.openupgrade_source_version = "19.0"
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        connection = MagicMock()
-        connection.cursor.return_value.__enter__.return_value.fetchone.return_value = None
-        connection.cursor.return_value.__enter__.return_value.fetchall.return_value = [("base", "19.0.1.0")]
-        with (
-            patch.object(odoo_data_workflows, "LocalServerSettings", return_value=settings),
-            patch.object(odoo_data_workflows, "UpstreamServerSettings", return_value=None),
-            patch.object(odoo_data_workflows, "OdooDataWorkflowRunner", return_value=runner),
-            patch.object(runner, "connect_to_db", return_value=connection),
-            patch.object(runner, "_resolve_local_module_paths"),
-            patch.object(runner, "acquire_data_workflow_lock"),
-            patch.object(runner, "release_data_workflow_lock"),
-            patch.object(runner, "prepare_credentials_before_registry") as boundary,
-            patch.object(runner, "update_addons") as update,
-        ):
-            self.assertEqual(odoo_data_workflows.main(["--update-only"]), odoo_data_workflows.ExitCode.BOOTSTRAP_FAILED)
-            boundary.assert_not_called()
-            update.assert_not_called()
-
-    def test_converted_database_still_validates_the_release_plan(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.odoo_version = "20.0"
-        settings.openupgrade_source_version = "19.0"
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        connection = MagicMock()
-        connection.cursor.return_value.__enter__.return_value.fetchone.return_value = None
-        connection.cursor.return_value.__enter__.return_value.fetchall.return_value = [("base", "20.0.1.0")]
-        with (
-            patch.object(runner, "connect_to_db", return_value=connection),
-            patch.object(odoo_data_workflows, "load_plan", side_effect=ValueError("invalid plan")) as load_plan,
-            patch.object(runner, "run_openupgrade") as upgrade,
-        ):
-            plan = Path("/fixture/plan.json")
-            with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                runner.run_planned_post_deploy_maintenance(plan)
-            load_plan.assert_called_once_with(plan)
-            upgrade.assert_not_called()
 
     def test_post_deploy_maintenance_runs_overrides_and_service_user_provisioning(self) -> None:
         calls: list[str] = []
         runner = odoo_data_workflows.OdooDataWorkflowRunner(self._local_settings(), upstream=None, env_file=None)
 
         with (
-            patch.object(runner, "major_upgrade_is_pending", return_value=False),
-            patch.object(runner, "installed_module_majors", return_value={"base": 20}),
-            patch.object(odoo_data_workflows, "_running_odoo_major", return_value=20),
+            patch.object(runner, "assert_database_matches_runtime_major"),
             patch.object(runner, "prepare_credentials_before_registry", side_effect=lambda: calls.append("credential_boundary")),
             patch.object(runner, "install_addons", side_effect=lambda **_kwargs: calls.append("install_addons")),
             patch.object(runner, "update_addons", side_effect=lambda **_kwargs: calls.append("update_addons")),
             patch.object(runner, "connect_to_db", side_effect=lambda: calls.append("connect_to_db")),
-            patch.object(
-                runner,
-                "reconcile_missing_manifest_install_queue",
-                side_effect=lambda: calls.append("reconcile_missing_manifest_install_queue"),
-            ),
             patch.object(
                 runner,
                 "assert_install_queue_is_resolvable",
@@ -939,7 +605,6 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
                 "update_addons",
                 "install_addons",
                 "connect_to_db",
-                "reconcile_missing_manifest_install_queue",
                 "assert_install_queue_is_resolvable",
                 "apply_environment_overrides",
                 "block_outgoing_mail_outside_production",
@@ -1027,66 +692,6 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
                 else:
                     run_command.assert_not_called()
 
-    def test_module_maintenance_loads_framework_only_for_legacy_upgrade_targets(self) -> None:
-        for target, runtime, legacy in (("19.0", "20.0", True), ("20.0", "19.0", False), (None, "20.0", False)):
-            with self.subTest(target=target, runtime=runtime):
-                settings = self._local_settings()
-                settings.openupgrade_enabled = True
-                settings.openupgrade_target_version = target
-                settings.odoo_version = runtime
-                runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-                connection = MagicMock()
-                connection.cursor.return_value.__enter__.return_value.fetchall.return_value = [("cm_website", "installed")]
-                runner.local.db_conn = connection
-                with patch.object(runner, "run_command") as run_command:
-                    runner._apply_module_updates(
-                        ["cm_website"],
-                        modules_source_label="test",
-                        local_module_paths={"cm_website": Path("/addons/cm_website")},
-                    )
-                command = shlex.split(run_command.call_args.args[0])
-                modules = command[command.index("--load") + 1].split(",") if "--load" in command else []
-                self.assertEqual("openupgrade_framework" in modules, legacy)
-                self.assertIsNone(runner.local.db_conn)
-
-    def test_planned_maintenance_selects_legacy_framework_after_credential_fence(self) -> None:
-        events: list[str] = []
-        for target, runtime, legacy in (("19.0", "20.0", True), ("20.0", "19.0", False), (None, "20.0", False)):
-            with self.subTest(target=target, runtime=runtime):
-                events.clear()
-                settings = self._local_settings()
-                settings.openupgrade_enabled = True
-                settings.openupgrade_target_version = target
-                settings.odoo_version = runtime
-                runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-                resolved = {"install_modules": [], "update_modules": ["cm_website"]}
-
-                def fail_process(command: list[str], **_kwargs: Any) -> None:
-                    self.assertEqual(events, ["credentials", "preflight"])
-                    raise subprocess.CalledProcessError(1, command)
-
-                with (
-                    patch.object(
-                        odoo_data_workflows, "load_plan", return_value={"candidate_manifest": {"release_compatibility": {}}}
-                    ),
-                    patch.object(odoo_data_workflows, "verify_image_declaration"),
-                    patch.object(odoo_data_workflows, "resolve_plan", return_value=resolved),
-                    patch.object(runner, "_module_states_by_name", return_value={}),
-                    patch.object(runner, "release_module_graph", return_value={}),
-                    patch.object(runner, "module_update_witnesses", return_value={}),
-                    patch.object(runner, "major_upgrade_is_pending", return_value=False),
-                    patch.object(runner, "installed_module_majors", return_value={"base": int(runtime.split(".")[0])}),
-                    patch.object(runner, "prepare_credentials_before_registry", side_effect=lambda: events.append("credentials")),
-                    patch.object(runner, "_ensure_odoo_shell_preflight", side_effect=lambda: events.append("preflight")),
-                    patch.object(runner, "_odoo_shell_command", return_value=["odoo", "shell", "-d", settings.db_name]),
-                    patch.object(odoo_data_workflows.subprocess, "run", side_effect=fail_process) as run_process,
-                ):
-                    with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                        runner.run_planned_post_deploy_maintenance(Path("/fixture/plan.json"))
-                command = run_process.call_args.args[0]
-                modules = command[command.index("--load") + 1].split(",") if "--load" in command else []
-                self.assertEqual("openupgrade_framework" in modules, legacy)
-
     def test_module_update_releases_metadata_connection_before_odoo_command(self) -> None:
         runner = odoo_data_workflows.OdooDataWorkflowRunner(self._local_settings(), upstream=None, env_file=None)
         connection = MagicMock()
@@ -1136,44 +741,8 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
         self.assertIsNone(runner.local.db_conn)
         connection.close.assert_called_once_with()
 
-    def test_openupgrade_snapshot_releases_metadata_connection(self) -> None:
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(self._local_settings(), upstream=None, env_file=None)
-        connection = MagicMock()
-        cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchall.return_value = [("base", "installed"), ("cm_website", "to upgrade")]
-        runner.local.db_conn = connection
-
-        runner.snapshot_module_states_before_openupgrade()
-
-        self.assertEqual(
-            runner._pre_openupgrade_module_states,
-            {"base": "installed", "cm_website": "to upgrade"},
-        )
-        self.assertIsNone(runner.local.db_conn)
-        connection.close.assert_called_once_with()
-
-    def test_native_20_refuses_version_reset_before_assets_or_database_access(self) -> None:
-        for target, runtime in (("20.0", None), (None, "20.0")):
-            with self.subTest(target=target, runtime=runtime):
-                settings = self._local_settings()
-                settings.openupgrade_target_version = target
-                settings.odoo_version = runtime
-                runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-                with (
-                    patch.object(runner, "_resolve_openupgrade_assets", return_value=([Path("/scripts")], None)) as assets,
-                    patch.object(runner, "_collect_openupgrade_modules", return_value=["base"]),
-                    patch.object(runner, "connect_to_db") as connect,
-                ):
-                    with self.assertRaises(odoo_data_workflows.OdooRestorerError):
-                        runner.reset_openupgrade_versions()
-                    assets.assert_not_called()
-                    connect.assert_not_called()
-
-    def test_isolated_upgrade_and_module_commands_prepare_before_starting_odoo(self) -> None:
+    def test_isolated_module_command_prepares_before_starting_odoo(self) -> None:
         settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.openupgrade_target_version = "20.0"
-        settings.openupgrade_load_framework = False
         settings.install_modules = "replacement"
         settings.copy_purpose = "migration"
         runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
@@ -1181,7 +750,6 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
         metadata.cursor.return_value.__enter__.return_value.fetchall.return_value = [("probe", "installed")]
         events: list[str] = []
         with (
-            patch.object(runner, "_resolve_openupgrade_assets", return_value=([Path("/scripts")], None)),
             patch.object(runner, "_resolve_addons_paths", return_value=[Path("/addons")]),
             patch.object(runner, "connect_to_db", return_value=metadata),
             patch.object(
@@ -1189,183 +757,19 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
             ) as prepare,
             patch.object(runner, "run_command", side_effect=lambda _command: events.append("odoo")) as execute,
         ):
-            operations = (
-                runner.run_openupgrade,
-                lambda: runner._apply_module_updates(
-                    ["probe"], modules_source_label="fixture", local_module_paths={"probe": Path("/addons/probe")}
-                ),
+            operation = partial(
+                runner._apply_module_updates,
+                ["probe"],
+                modules_source_label="fixture",
+                local_module_paths={"probe": Path("/addons/probe")},
             )
-            for operation in operations:
-                events.clear()
-                prepare.side_effect = lambda **_kwargs: events.append("prepare")
+            operation()
+            self.assertEqual(events, ["prepare", "odoo"])
+            prepare.side_effect = odoo_data_workflows.OdooDatabaseUpdateError("planted failure")
+            execute.reset_mock()
+            with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
                 operation()
-                self.assertEqual(events, ["prepare", "odoo"])
-                prepare.side_effect = odoo_data_workflows.OdooDatabaseUpdateError("planted failure")
-                execute.reset_mock()
-                with self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError):
-                    operation()
-                execute.assert_not_called()
-
-    def test_explicit_framework_opt_out_keeps_native_20_migration_roots(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.openupgrade_target_version = "20.0"
-        settings.openupgrade_load_framework = False
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            tenant_scripts = [root / "admit.py", root / "prepare with spaces.py"]
-            for script in tenant_scripts:
-                script.touch()
-            settings.openupgrade_pre_upgrade_scripts = ",".join(str(script) for script in tenant_scripts)
-            tenant_migrations = root / "tenant-upgrades"
-            tenant_migrations.mkdir()
-            settings.openupgrade_scripts_path = tenant_migrations
-            (root / "openupgrade_scripts_custom" / "scripts").mkdir(parents=True)
-            checkout = root / "_checkouts" / "official-upgrade"
-            (checkout / "src/util").mkdir(parents=True)
-            (checkout / "src/util/__init__.py").write_text("")
-            checkout.with_suffix(".odoo-source").write_text(HELPERS["UPGRADE_UTIL_SOURCE"])
-            with (
-                patch.object(runner, "_resolve_addons_paths", return_value=(root,)),
-                patch.object(runner, "run_command") as run_command,
-            ):
-                runner.run_openupgrade()
-                run_command.assert_called_once()
-                command = shlex.split(run_command.call_args.args[0])
-                selected_roots = command[command.index("--upgrade-path") + 1].split(",")
-                self.assertEqual(Path(selected_roots[0]), (checkout / "src").resolve())
-                self.assertIn(str(tenant_migrations), selected_roots)
-                selected_scripts = command[command.index("--pre-upgrade-scripts") + 1].split(",")
-                module_path = odoo_data_workflows.__file__
-                assert module_path is not None
-                shared_script = Path(module_path).with_name("prepare_core_references_20.py")
-                self.assertEqual(selected_scripts, [*(str(script) for script in tenant_scripts), str(shared_script)])
-                selected_modules = {module for path in selected_roots for module in runner._collect_openupgrade_modules(Path(path))}
-                self.assertIn("mail", selected_modules)
-                settings.openupgrade_load_framework = True
-                settings.openupgrade_target_version = "19.0"
-                with self.assertRaises(odoo_data_workflows.OdooRestorerError):
-                    runner.run_openupgrade()
-                run_command.assert_called_once()
-
-    def test_missing_tenant_preparation_refuses_before_upgrade_process(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.openupgrade_target_version = "20.0"
-        settings.openupgrade_load_framework = False
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        with (
-            TemporaryDirectory() as directory,
-            patch.object(runner, "_resolve_openupgrade_assets", return_value=([Path("/scripts")], None)),
-            patch.object(runner, "run_command") as command,
-        ):
-            for script in (Path(directory) / "absent.py", Path("relative.py")):
-                settings.openupgrade_pre_upgrade_scripts = str(script)
-                with self.assertRaises(odoo_data_workflows.OdooRestorerError):
-                    runner.run_openupgrade()
-            command.assert_not_called()
-
-    def test_native_20_selects_only_declared_initial_installs_alongside_update_all(self) -> None:
-        for target, runtime in (("20.0", "19.0"), (None, "20.0")):
-            for declaration, modules in (
-                (" replacement_one, replacement_two ", ["replacement_one", "replacement_two"]),
-                ("replacement_one: replacement_two", ["replacement_one", "replacement_two"]),
-                ("replacement; echo 'literal'", ["replacement; echo 'literal'"]),
-                (None, []),
-                ("", []),
-                ("  ", []),
-                ("AUTO", []),
-                ("auto", []),
-            ):
-                with self.subTest(target=target, runtime=runtime, declaration=declaration):
-                    settings = self._local_settings()
-                    settings.openupgrade_enabled = True
-                    settings.openupgrade_target_version = target
-                    settings.odoo_version = runtime
-                    settings.install_modules = declaration
-                    settings.openupgrade_load_framework = False
-                    runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-                    with (
-                        patch.object(runner, "_resolve_openupgrade_assets", return_value=([Path("/scripts")], None)),
-                        patch.object(runner, "run_command") as execute,
-                    ):
-                        runner.run_openupgrade()
-                    execute.assert_called_once()
-                    command = shlex.split(execute.call_args.args[0])
-                    if modules:
-                        self.assertEqual(command[command.index("--init") + 1].split(","), modules)
-                    else:
-                        self.assertNotIn("--init", command)
-                    self.assertEqual(command[command.index("--update") + 1], "all")
-
-    def test_default_framework_load_applies_to_native_20_and_rejects_a_19_framework(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        settings.openupgrade_target_version = "20.0"
-        settings.openupgrade_load_framework = None
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        with TemporaryDirectory() as directory:
-            framework = Path(directory)
-            manifest = framework / "__manifest__.py"
-            manifest.write_text(repr({"version": settings.openupgrade_target_version + ".1.0.0"}))
-            with (
-                patch.object(runner, "_resolve_openupgrade_assets", return_value=([Path("/scripts")], framework)) as assets,
-                patch.object(runner, "run_command") as execute,
-            ):
-                runner.run_openupgrade()
-                for call in assets.call_args_list:
-                    self.assertTrue(call.kwargs["require_framework"])
-                manifest.write_text(repr({"version": "19.0.1.0.0"}))
-                with self.assertRaises(odoo_data_workflows.OdooRestorerError):
-                    runner.run_openupgrade()
-                execute.assert_called_once()
-        command = shlex.split(execute.call_args.args[0])
-        self.assertIn("openupgrade_framework", command[command.index("--load") + 1].split(","))
-
-    def test_ordinary_restore_cannot_complete_a_diagnostic_upgrade(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        runner.os_env["ODOO_MIGRATION_DIAGNOSTIC_REPORT"] = "/private/report.jsonl"
-        with (
-            patch.object(runner, "snapshot_module_states_before_openupgrade"),
-            patch.object(runner, "run_openupgrade"),
-            patch.object(runner, "install_addons") as install,
-            self.assertRaisesRegex(odoo_data_workflows.OdooRestorerError, "not a completed restore"),
-        ):
-            runner.prepare_restored_modules(do_sanitize=True)
-        install.assert_not_called()
-        with (
-            patch.object(runner, "_resolve_local_module_paths") as resolve,
-            self.assertRaisesRegex(odoo_data_workflows.OdooRestorerError, "saved19 diagnostic driver"),
-        ):
-            runner.run_restore()
-        resolve.assert_not_called()
-
-    def test_openupgrade_releases_cached_connection_before_odoo_command(self) -> None:
-        settings = self._local_settings()
-        settings.openupgrade_enabled = True
-        runner = odoo_data_workflows.OdooDataWorkflowRunner(settings, upstream=None, env_file=None)
-        connection = MagicMock()
-        runner.local.db_conn = connection
-
-        def assert_connection_released(_command: str) -> None:
-            self.assertIsNone(runner.local.db_conn)
-            connection.close.assert_called_once_with()
-
-        with (
-            patch.object(
-                runner,
-                "_resolve_openupgrade_assets",
-                return_value=([Path("/addons/openupgrade_scripts/scripts")], Path("/addons/openupgrade_framework")),
-            ),
-            patch.object(runner, "run_command", side_effect=assert_connection_released),
-        ):
-            runner.run_openupgrade()
-
-        self.assertIsNone(runner.local.db_conn)
-        connection.close.assert_called_once_with()
+            execute.assert_not_called()
 
 
 class DataWorkflowGuardTests(unittest.TestCase):
@@ -1486,13 +890,10 @@ class DataWorkflowGuardTests(unittest.TestCase):
             "fingerprint_restored_credentials": MagicMock(),
             "neutralize_production_credentials": MagicMock(),
             "verify_production_credentials_cleared": MagicMock(),
-            "snapshot_module_states_before_openupgrade": MagicMock(),
-            "run_openupgrade": MagicMock(),
             "sanitize_database": MagicMock(),
             "install_addons": MagicMock(),
             "update_addons": MagicMock(),
             "connect_to_db": MagicMock(return_value=runner.local.db_conn),
-            "reconcile_missing_manifest_install_queue": MagicMock(),
             "assert_install_queue_is_resolvable": MagicMock(),
             "apply_environment_overrides": MagicMock(),
             "ensure_admin_user": MagicMock(),
@@ -1506,11 +907,9 @@ class DataWorkflowGuardTests(unittest.TestCase):
         return runner, restore_steps["drop_database"]
 
     def test_restore_drops_the_restored_database_when_preparation_fails(self) -> None:
-        database_error = odoo_data_workflows.psycopg2.Error
         failures = (
             ("credential boundary", {}, "prepare_credentials_before_registry", odoo_data_workflows.OdooDatabaseUpdateError),
             ("filestore permissions", {}, "normalize_filestore_permissions", PermissionError),
-            ("OpenUpgrade", {"OPENUPGRADE_ENABLED": True}, "run_openupgrade", odoo_data_workflows.OdooRestorerError),
             ("addon install", {}, "install_addons", odoo_data_workflows.OdooRestorerError),
             ("addon update", {}, "update_addons", odoo_data_workflows.OdooRestorerError),
             ("install queue", {}, "assert_install_queue_is_resolvable", odoo_data_workflows.OdooDatabaseUpdateError),
@@ -1579,45 +978,6 @@ class DataWorkflowGuardTests(unittest.TestCase):
 
         runner.update_addons.assert_called_once()
         runner.install_addons.assert_called_once()
-
-    def test_offline_restored_modules_finish_the_website_and_pending_install_queue(self) -> None:
-        runner, _drop_database = self._restore_runner(OPENUPGRADE_ENABLED=True, OPENUPGRADE_TARGET_VERSION="19.0")
-        state = {"upgraded": False, "installed": False, "website_reset": False, "website_current": False, "pending": True}
-
-        def upgrade() -> None:
-            state["upgraded"] = True
-
-        def install(**_arguments: Any) -> None:
-            self.assertTrue(state["upgraded"])
-            state["installed"] = True
-
-        def reset_website() -> None:
-            self.assertTrue(state["installed"])
-            state["website_reset"] = True
-
-        def refresh_website(**_arguments: Any) -> None:
-            self.assertTrue(state["website_reset"])
-            state["website_current"] = True
-
-        def reconcile() -> None:
-            self.assertTrue(state["website_current"])
-            state["pending"] = False
-
-        def check_queue() -> None:
-            self.assertFalse(state["pending"])
-
-        runner.run_openupgrade.side_effect = upgrade
-        runner.install_addons.side_effect = install
-        runner.update_addons.side_effect = refresh_website
-        runner.reconcile_missing_manifest_install_queue.side_effect = reconcile
-        runner.assert_install_queue_is_resolvable.side_effect = check_queue
-        with patch.object(runner, "_reset_website_snippets_inheritance", side_effect=reset_website):
-            runner.prepare_restored_modules(do_sanitize=True)
-
-        self.assertTrue(state["website_current"])
-        self.assertFalse(state["pending"])
-        runner.apply_environment_overrides.assert_not_called()
-        runner.ensure_admin_user.assert_not_called()
 
     def test_restore_does_not_start_when_upstream_settings_are_missing(self) -> None:
         settings = odoo_data_workflows.LocalServerSettings(**self._LOCAL_ENVIRONMENT)
@@ -2289,7 +1649,6 @@ class ProductionCredentialSanitizeTests(unittest.TestCase):
             sanitize_database=MagicMock(),
             install_addons=MagicMock(side_effect=reenable_dispatcher),
             update_addons=MagicMock(),
-            reconcile_missing_manifest_install_queue=MagicMock(),
             assert_install_queue_is_resolvable=MagicMock(),
             apply_environment_overrides=MagicMock(side_effect=apply_launchplane_settings),
             ensure_admin_user=MagicMock(),
@@ -3186,7 +2545,6 @@ class CredentialBoundaryTests(unittest.TestCase):
 
                 stack.enter_context(patch.object(self.runner, method, side_effect=command))
             for method in (
-                "reconcile_missing_manifest_install_queue",
                 "assert_install_queue_is_resolvable",
                 "assert_core_schema_healthy",
             ):
@@ -3240,7 +2598,7 @@ class CredentialBoundaryTests(unittest.TestCase):
                         raise odoo_data_workflows.OdooDatabaseUpdateError("planted commit failure")
 
                 conn.commit = broken_commit
-                with patch.object(self.runner, "installed_module_majors", return_value={"base": 19}):
+                with patch.object(self.runner, "assert_database_matches_runtime_major"):
                     result = self.run_update_only()
 
                 self.assertEqual(result, odoo_data_workflows.ExitCode.BOOTSTRAP_FAILED)
@@ -3295,7 +2653,7 @@ class CredentialBoundaryTests(unittest.TestCase):
 
                 conn.commit = broken_commit
                 with (
-                    patch.object(self.runner, "installed_module_majors", return_value={"base": 19}),
+                    patch.object(self.runner, "assert_database_matches_runtime_major"),
                     self.assertRaises(odoo_data_workflows.OdooDatabaseUpdateError),
                 ):
                     self.run_maintenance()
@@ -3602,7 +2960,6 @@ class CredentialBoundaryTests(unittest.TestCase):
 
     def test_production_keeps_credentials_except_explicit_managed_override(self) -> None:
         self.runner.local.platform_instance = "prod"
-        self.runner.local.openupgrade_enabled = True
         self.runner.prepare_credentials_before_registry(restored_copy=True)
         with self.connection("fixture").cursor() as cursor:
             self.assertFalse(odoo_data_workflows.restored_logins_preserved(cursor))
@@ -3630,7 +2987,7 @@ class CredentialBoundaryTests(unittest.TestCase):
         self.runner.local.db_conn = conn
         conn.commit = conn.rollback
         with (
-            patch.object(self.runner, "installed_module_majors", return_value={"base": 19}),
+            patch.object(self.runner, "assert_database_matches_runtime_major"),
             self.assertRaisesRegex(odoo_data_workflows.OdooDatabaseUpdateError, "commit readback failed"),
         ):
             self.run_maintenance()
@@ -3659,12 +3016,14 @@ class CredentialBoundaryTests(unittest.TestCase):
             self.assertEqual(reader.execute(query).fetchall(), expected)
 
     def test_migration_reintroduced_credentials_and_crons_are_fenced_before_install(self) -> None:
-        self.runner.local.openupgrade_enabled = True
         self.runner.local.copy_purpose = "migration"
         self.runner.os_env.pop("ODOO_INSTANCE_OVERRIDES_PAYLOAD_B64")
-        self.runner.local.openupgrade_skip_update_addons = False
+        hook = self.hook
 
-        def migrate() -> None:
+        def migrate(name: str) -> None:
+            hook(name)
+            if name != "update_addons":
+                return
             with sqlite3.connect(self.path) as writer:
                 writer.execute("UPDATE ir_cron SET active=true")
                 writer.execute("INSERT INTO ir_config_parameter (key,value) VALUES ('web_map.token_map_box','inert-migration-key')")
@@ -3673,8 +3032,7 @@ class CredentialBoundaryTests(unittest.TestCase):
             self.runner.connect_to_db().database.execute("UPDATE ir_cron SET active=false")
 
         with (
-            patch.object(self.runner, "snapshot_module_states_before_openupgrade"),
-            patch.object(self.runner, "run_openupgrade", side_effect=migrate),
+            patch.object(self, "hook", side_effect=migrate),
             patch.object(self.runner, "sanitize_database", side_effect=sanitize),
         ):
             self.run_maintenance(restoring=True)

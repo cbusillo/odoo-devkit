@@ -46,7 +46,7 @@ class RuntimeEnvSerializationTests(unittest.TestCase):
         values = {
             "DATA_WORKFLOW_SSH_DIR": "${DATA_WORKFLOW_SSH_KEY}/keys",
             "DATA_WORKFLOW_SSH_KEY": "~/synthetic-$SYNTHETIC_ROOT",
-            "OPENUPGRADE_SCRIPTS_PATH": "$OPENUPGRADE_SCRIPTS_PATH/cycle",
+            "ODOO_ADDONS_PATH": "$ODOO_ADDONS_PATH/cycle",
         }
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"SYNTHETIC_ROOT": "root"}):
             runtime_file = Path(directory) / "runtime.env"
@@ -55,7 +55,7 @@ class RuntimeEnvSerializationTests(unittest.TestCase):
             composed = local_runtime.parse_env_file(compose_file)
             self.assertEqual(composed["DATA_WORKFLOW_SSH_DIR"], str(Path.home() / "synthetic-root" / "keys"))
             self.assertEqual(composed["DATA_WORKFLOW_SSH_KEY"], values["DATA_WORKFLOW_SSH_KEY"])
-            self.assertEqual(composed["OPENUPGRADE_SCRIPTS_PATH"], values["OPENUPGRADE_SCRIPTS_PATH"])
+            self.assertEqual(composed["ODOO_ADDONS_PATH"], values["ODOO_ADDONS_PATH"])
 
     def test_real_compose_preserves_interpolation_and_service_env_values(self) -> None:
         docker = shutil.which("docker")

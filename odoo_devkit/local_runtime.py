@@ -66,7 +66,6 @@ ScalarMap = dict[str, ScalarValue]
 DEFAULT_ARTIFACT_IMAGE_PLATFORMS = (DEFAULT_ODOO_PLATFORM,)
 GIT_SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
 DEPENDENCY_SOURCE_REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-ARTIFACT_SOURCE_ENV_KEYS = ("ODOO_ADDON_REPOSITORIES", "OPENUPGRADE_ADDON_REPOSITORY")
 SOURCE_GITHUB_TOKEN_ENV_KEYS = ("ODOO_DEVKIT_SOURCE_GITHUB_TOKEN", "ODOO_SOURCE_GITHUB_TOKEN")
 THROWAWAY_REPOSITORY_GIT_OPTIONS = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
 ARTIFACT_PUBLISH_RUNTIME_ENV_KEYS = (
@@ -74,7 +73,6 @@ ARTIFACT_PUBLISH_RUNTIME_ENV_KEYS = (
     "ODOO_BASE_RUNTIME_IMAGE",
     "ODOO_BASE_DEVTOOLS_IMAGE",
     "ODOO_ADDON_REPOSITORIES",
-    "OPENUPGRADE_ADDON_REPOSITORY",
     "ODOO_PYTHON_SYNC_SKIP_ADDONS",
 )
 ARTIFACT_PUBLISH_BUILD_ARG_KEYS = tuple(key for key in ARTIFACT_PUBLISH_RUNTIME_ENV_KEYS if key != "ODOO_PYTHON_SYNC_SKIP_ADDONS")
@@ -194,11 +192,6 @@ PLATFORM_RUNTIME_ENV_KEYS = (
     "ODOO_UPSTREAM_DB_NAME",
     "ODOO_UPSTREAM_DB_USER",
     "ODOO_UPSTREAM_FILESTORE_PATH",
-    "OPENUPGRADE_ENABLED",
-    "OPENUPGRADE_ADDON_REPOSITORY",
-    "OPENUPGRADE_SCRIPTS_PATH",
-    "OPENUPGRADE_TARGET_VERSION",
-    "OPENUPGRADE_SKIP_UPDATE_ADDONS",
     "OPENUPGRADELIB_INSTALL_SPEC",
     "GITHUB_TOKEN",
     "DOKPLOY_HOST",
@@ -211,8 +204,6 @@ PLATFORM_RUNTIME_PASSTHROUGH_PREFIXES = (
 )
 
 PLATFORM_RUNTIME_PASSTHROUGH_KEYS = (
-    "ODOO_MIGRATION_DIAGNOSTIC_REPORT",
-    "OPENUPGRADE_LOAD_FRAMEWORK",
     "ODOO_KEY",
     "DATA_WORKFLOW_SSH_KEY",
     "DOKPLOY_HOST",
@@ -231,7 +222,6 @@ DATA_WORKFLOW_EXPANDED_PATH_KEYS = frozenset(
         "ODOO_FILESTORE_PATH",
         "ODOO_UPSTREAM_FILESTORE_PATH",
         "ODOO_DATA_WORKFLOW_LOCK_FILE",
-        "OPENUPGRADE_SCRIPTS_PATH",
         "ODOO_ADDONS_PATH",
         "LOCAL_ADDONS_DIRS",
     }
@@ -241,7 +231,6 @@ DATA_WORKFLOW_EXPANDED_PATH_KEYS = frozenset(
 DATA_WORKFLOW_SCRIPT = "/volumes/scripts/run_odoo_data_workflows.py"
 DATA_WORKFLOW_SCRIPT_ENV_KEYS = {
     "ODOO_COPY_PURPOSE",
-    "ODOO_MIGRATION_DIAGNOSTIC_REPORT",
     "ODOO_DB_HOST",
     "ODOO_DB_PORT",
     "ODOO_DB_USER",
@@ -258,10 +247,6 @@ DATA_WORKFLOW_SCRIPT_ENV_KEYS = {
     "ODOO_INSTALL_MODULES",
     "ODOO_UPDATE_MODULES",
     "LOCAL_ADDONS_DIRS",
-    "OPENUPGRADE_ENABLED",
-    "OPENUPGRADE_SCRIPTS_PATH",
-    "OPENUPGRADE_TARGET_VERSION",
-    "OPENUPGRADE_SKIP_UPDATE_ADDONS",
     "ODOO_KEY",
     "ODOO_ADMIN_LOGIN",
     "ODOO_ADMIN_PASSWORD",
@@ -277,10 +262,7 @@ DATA_WORKFLOW_SCRIPT_ENV_KEYS = {
     "BOOTSTRAP",
     "NO_SANITIZE",
 }
-DATA_WORKFLOW_SCRIPT_ENV_PREFIXES = (
-    "ENV_OVERRIDE_",
-    "OPENUPGRADE_",
-)
+DATA_WORKFLOW_SCRIPT_ENV_PREFIXES = ("ENV_OVERRIDE_",)
 REQUIRED_UPSTREAM_ENV_KEYS = (
     "ODOO_UPSTREAM_HOST",
     "ODOO_UPSTREAM_USER",
@@ -1136,32 +1118,6 @@ def _odoo_bin_command(*command: str, database_name: str, addons_path: tuple[str,
         "--db_port=5432",
         f"--db_user={database_user}",
     ]
-
-
-def run_openupgrade_workflow(*, manifest: WorkspaceManifest, runtime_repo_path: Path) -> None:
-    load_runtime_context(manifest=manifest, runtime_repo_path=runtime_repo_path)
-    runtime_env_file = ensure_runtime_env_file(
-        repo_root=runtime_repo_path,
-        context_name=manifest.runtime.context,
-        instance_name=manifest.runtime.instance,
-    )
-    compose_command = compose_base_command(runtime_repo_path=runtime_repo_path, runtime_env_file=runtime_env_file)
-    up_script_runner_command = compose_command + ["up", "-d", "--no-build", "script-runner"]
-    openupgrade_exec_command = compose_command + [
-        "exec",
-        "-T",
-        "script-runner",
-        "python3",
-        "/volumes/scripts/run_openupgrade.py",
-    ]
-
-    def run_openupgrade_operation() -> None:
-        run_command(runtime_repo_path=runtime_repo_path, command=up_script_runner_command)
-        run_command(runtime_repo_path=runtime_repo_path, command=openupgrade_exec_command)
-
-    run_with_web_temporarily_stopped(
-        runtime_repo_path=runtime_repo_path, runtime_env_file=runtime_env_file, operation=run_openupgrade_operation
-    )
 
 
 def run_restore_workflow(*, manifest: WorkspaceManifest, runtime_repo_path: Path, no_sanitize: bool = False) -> None:
@@ -2222,14 +2178,14 @@ def build_runtime_env_values(
     runtime_selection = runtime_context.selection
     source_environment = runtime_context.environment.merged_values
     local_addons_mount_paths = resolve_manifest_local_addons_mount_paths(manifest=runtime_context.manifest)
-    openupgrade_environment = {key: str(value) for key, value in runtime_selection.effective_runtime_env.items()}
-    openupgrade_environment.update(source_environment)
+    runtime_environment = {key: str(value) for key, value in runtime_selection.effective_runtime_env.items()}
+    runtime_environment.update(source_environment)
     effective_source_repositories = effective_runtime_source_repositories(
         runtime_selection=runtime_selection,
-        source_environment=openupgrade_environment,
+        source_environment=runtime_environment,
         include_selection_sources=include_selection_sources,
     )
-    compose_build_target = build_target_override or openupgrade_environment.get("COMPOSE_BUILD_TARGET", "development")
+    compose_build_target = build_target_override or runtime_environment.get("COMPOSE_BUILD_TARGET", "development")
     docker_image = image_repository_override or runtime_selection.project_name
     docker_image_tag = image_tag_override or source_environment.get(
         "DOCKER_IMAGE_TAG",
@@ -2280,16 +2236,9 @@ def build_runtime_env_values(
             "DATA_WORKFLOW_SSH_DIR",
             str(Path.home() / ".ssh") if runtime_selection.instance_name == "local" else "/root/.ssh",
         ),
-        "OPENUPGRADE_ENABLED": openupgrade_environment.get("OPENUPGRADE_ENABLED", "False"),
-        "OPENUPGRADE_ADDON_REPOSITORY": openupgrade_environment.get("OPENUPGRADE_ADDON_REPOSITORY", ""),
-        "OPENUPGRADE_SCRIPTS_PATH": openupgrade_environment.get("OPENUPGRADE_SCRIPTS_PATH", ""),
-        "OPENUPGRADE_TARGET_VERSION": openupgrade_environment.get("OPENUPGRADE_TARGET_VERSION", ""),
-        "OPENUPGRADE_SKIP_UPDATE_ADDONS": openupgrade_environment.get("OPENUPGRADE_SKIP_UPDATE_ADDONS", "True"),
         "ODOO_PYTHON_SYNC_SKIP_ADDONS": source_environment.get("ODOO_PYTHON_SYNC_SKIP_ADDONS", ""),
         "GITHUB_TOKEN": source_environment.get("GITHUB_TOKEN", ""),
     }
-    if openupgrade_enabled(openupgrade_environment):
-        runtime_values["OPENUPGRADE_ADDON_REPOSITORY"] = resolve_openupgrade_addon_repository(openupgrade_environment)
     for environment_key in sorted(source_environment):
         include_value = environment_key in PLATFORM_RUNTIME_PASSTHROUGH_KEYS or any(
             environment_key.startswith(prefix) for prefix in PLATFORM_RUNTIME_PASSTHROUGH_PREFIXES
@@ -2313,43 +2262,6 @@ def build_runtime_env_values(
     )
     if not include_selection_sources and runtime_context.artifact_inputs_definition is not None:
         runtime_values["ODOO_ADDON_REPOSITORIES"] = ",".join(runtime_selection.effective_source_repositories)
-    upgrade_source_script = runtime_context.repo_root / "docker/scripts/odoo_upgrade_paths.py"
-    if runtime_values.get("ODOO_VERSION", "").split(".", 1)[0] == "20" and upgrade_source_script.exists():
-        try:
-            upgrade_source = runpy.run_path(str(upgrade_source_script)).get("UPGRADE_UTIL_SOURCE")
-            if not isinstance(upgrade_source, str):
-                raise ValueError("Missing source declaration")
-            ((upgrade_repository, upgrade_ref),) = parse_artifact_source_repository_entries(upgrade_source)
-            if (
-                upgrade_repository != "odoo/upgrade-util"
-                or upgrade_source != f"{upgrade_repository}@{normalize_git_commit(upgrade_ref)}"
-            ):
-                raise ValueError("Expected exact official source")
-        except (OSError, SyntaxError, ValueError) as error:
-            raise RuntimeCommandError("The selected runtime has an invalid official Odoo upgrade source") from error
-        for source_values in (
-            source_environment,
-            runtime_selection.effective_runtime_env,
-            {"ODOO_ADDON_REPOSITORIES": ",".join(runtime_selection.effective_source_repositories)},
-            runtime_values,
-        ):
-            for source_key in ARTIFACT_SOURCE_ENV_KEYS:
-                for source in parse_csv_values(source_values.get(source_key, "").replace("\n", ",")):
-                    try:
-                        repository_identity = normalize_repository_identity(repository_spec_identity(source).lower())
-                    except ArtifactProvenanceError:
-                        continue
-                    if repository_identity == upgrade_repository and source != upgrade_source:
-                        raise RuntimeCommandError("Odoo 20 requires the shared exact official Odoo upgrade source")
-        for source_key in ARTIFACT_SOURCE_ENV_KEYS:
-            runtime_values[source_key] = ",".join(
-                f"{repository}@{ref}"
-                for repository, ref in parse_artifact_source_repository_entries(runtime_values.get(source_key, ""))
-                if repository != upgrade_repository
-            )
-        runtime_values["ODOO_ADDON_REPOSITORIES"] = ",".join(
-            filter(None, (runtime_values["ODOO_ADDON_REPOSITORIES"], upgrade_source))
-        )
     ensure_required_environment_mapping(
         required_keys=stack_definition.required_env_keys if required_environment_keys is None else required_environment_keys,
         environment_values=runtime_values,
@@ -2932,19 +2844,18 @@ def collect_artifact_source_entries(
         )
 
     seen_repository_refs: set[tuple[str, str]] = {(entry["repository"], entry["ref"]) for entry in source_entries}
-    for env_key in ARTIFACT_SOURCE_ENV_KEYS:
-        raw_value = runtime_values.get(env_key, "")
-        for repository, ref in parse_artifact_source_repository_entries(raw_value, require_exact_shas=True):
-            try:
-                normalized_repository = normalize_repository_identity(repository)
-                normalized_ref = normalize_git_commit(ref)
-            except ArtifactProvenanceError as error:
-                raise RuntimeCommandError(str(error)) from error
-            repository_key = (normalized_repository, normalized_ref)
-            if repository_key in seen_repository_refs:
-                continue
-            seen_repository_refs.add(repository_key)
-            source_entries.append({"repository": normalized_repository, "ref": normalized_ref})
+    raw_value = runtime_values.get("ODOO_ADDON_REPOSITORIES", "")
+    for repository, ref in parse_artifact_source_repository_entries(raw_value, require_exact_shas=True):
+        try:
+            normalized_repository = normalize_repository_identity(repository)
+            normalized_ref = normalize_git_commit(ref)
+        except ArtifactProvenanceError as error:
+            raise RuntimeCommandError(str(error)) from error
+        repository_key = (normalized_repository, normalized_ref)
+        if repository_key in seen_repository_refs:
+            continue
+        seen_repository_refs.add(repository_key)
+        source_entries.append({"repository": normalized_repository, "ref": normalized_ref})
     return tuple(source_entries)
 
 
@@ -2985,29 +2896,27 @@ def resolve_artifact_runtime_source_repository_refs(
     resolved_values = dict(runtime_values)
     github_token = resolve_source_github_token(runtime_values)
     selector_metadata: list[dict[str, str]] = []
-    for env_key in ARTIFACT_SOURCE_ENV_KEYS:
-        raw_value = runtime_values.get(env_key, "")
-        parsed_entries = parse_artifact_source_repository_entries(raw_value)
-        if not parsed_entries:
-            continue
-        resolved_entries: list[tuple[str, str]] = []
-        for repository, ref in parsed_entries:
-            resolved_ref = ref
-            if not GIT_SHA_PATTERN.fullmatch(ref):
-                resolved_ref = resolve_source_repository_ref_to_git_sha(
-                    repository=repository,
-                    ref=ref,
-                    github_token=github_token,
-                )
-                selector_metadata.append(
-                    {
-                        "repository": repository,
-                        "selector": ref,
-                        "resolved_ref": resolved_ref,
-                    }
-                )
-            resolved_entries.append((repository, resolved_ref))
-        resolved_values[env_key] = ",".join(f"{repository}@{resolved_ref}" for repository, resolved_ref in resolved_entries)
+    resolved_entries: list[tuple[str, str]] = []
+    for repository, ref in parse_artifact_source_repository_entries(runtime_values.get("ODOO_ADDON_REPOSITORIES", "")):
+        resolved_ref = ref
+        if not GIT_SHA_PATTERN.fullmatch(ref):
+            resolved_ref = resolve_source_repository_ref_to_git_sha(
+                repository=repository,
+                ref=ref,
+                github_token=github_token,
+            )
+            selector_metadata.append(
+                {
+                    "repository": repository,
+                    "selector": ref,
+                    "resolved_ref": resolved_ref,
+                }
+            )
+        resolved_entries.append((repository, resolved_ref))
+    if resolved_entries:
+        resolved_values["ODOO_ADDON_REPOSITORIES"] = ",".join(
+            f"{repository}@{resolved_ref}" for repository, resolved_ref in resolved_entries
+        )
     return resolved_values, tuple(selector_metadata)
 
 
@@ -3769,21 +3678,7 @@ def effective_runtime_source_repositories(
             upsert_repository(configured_repository)
     for configured_repository in parse_csv_values(source_environment.get("ODOO_ADDON_REPOSITORIES", "")):
         upsert_repository(configured_repository)
-    if openupgrade_enabled(source_environment):
-        openupgrade_repository = resolve_openupgrade_addon_repository(source_environment)
-        upsert_repository(openupgrade_repository)
     return tuple(effective_repositories)
-
-
-def openupgrade_enabled(source_environment: dict[str, str]) -> bool:
-    return source_environment.get("OPENUPGRADE_ENABLED", "False").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def resolve_openupgrade_addon_repository(source_environment: dict[str, str]) -> str:
-    repository_name = source_environment.get("OPENUPGRADE_ADDON_REPOSITORY", "").strip()
-    if repository_name:
-        return repository_name
-    raise RuntimeCommandError("OPENUPGRADE_ADDON_REPOSITORY must be set when OPENUPGRADE_ENABLED is true.")
 
 
 def runtime_env_file_for_scope(*, repo_root: Path, context_name: str, instance_name: str) -> Path:
