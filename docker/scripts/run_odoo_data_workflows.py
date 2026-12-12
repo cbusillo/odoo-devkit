@@ -3060,7 +3060,6 @@ with registry.cursor() as cr:
             self.overwrite_database(backup_path)
             database_restored = True
             _logger.info("Database overwrite completed.")
-            # Clear credentials before any Odoo code (install hooks) runs against the copy.
             self.prepare_credentials_before_registry(restored_copy=True, do_sanitize=do_sanitize)
             filestore_waited = True
             filestore_returncode = filestore_process.wait()
