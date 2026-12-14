@@ -52,28 +52,29 @@ for a build-context source.
 
 ## Landing product pins
 
-Before marking a dependency update Ready, read the product's current release
-record and check whether an exact build is waiting for a person. When the
-release seat is preparing that handoff, coordinate with it and post a
+Use the normal merge train when no release is waiting or when testing is held
+on the exact candidate in the product's
+[release review](https://github.com/cbusillo/launchplane/blob/main/docs/release-review.md).
+
+Before requesting review, the release seat sets the
+[staff-testing hold](https://github.com/cbusillo/launchplane/blob/main/docs/event-driven-deploys.md#staff-testing-hold)
+through Launchplane's reviewed operation and verifies the serving build after
+any in-flight deploy settles. For an open review, have the release seat set any
+missing hold and compare the serving artifact and revision with the candidate
+in the saved release request. If testing has moved, the release seat requalifies
+the original candidate on testing or requests a fresh review of the replacement.
+
+While a release waits without a verified hold on its candidate, use a trusted
 [waiting handoff](https://github.com/cbusillo/launchplane/blob/main/docs/merge-train-policy.md#ready-handoffs)
-on the product's open dependency update PRs. Start each trusted PR comment
-with this line.
+on dependency PRs that could land, including new proposals and refreshed heads.
+Once verified, clear existing PR waits with checked Ready for the current heads.
 
-```text
-Engineering ready; waiting for the release seat to confirm the exact-build attempt ran.
-```
-
-Apply the same wait as new proposals and refreshed heads appear, including
-updates that qualify for automatic admission. Verify the train shows the wait.
-If a candidate is already in the train, reconcile its current state with the
-release seat. If a landing has already started, check which build remains
-eligible for the release attempt after it finishes.
-
-Keep the wait until the release seat confirms that the release attempt ran
-and records its candidate and result in the release issue. A release approval
-or elapsed time leaves the wait in place. Then check the current PR heads
-and resume through the normal checked handoff. Renovate continues proposing
-updates, and other products continue through their normal train.
+The release seat keeps testing on the candidate through the exact-build attempt
+and confirms the build and result from the release issue's outcome record. For
+a retry, keep the candidate on testing and ask an admin to requalify that
+artifact if needed.
+When the release is done or the Client requests changes, the release seat asks
+a signed-in Launchplane admin to lift the hold once testing can advance.
 
 ## Repository Config
 
