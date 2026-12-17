@@ -3310,14 +3310,23 @@ def _base_image_source_pair(values: object, role: str) -> tuple[str, str] | None
         raise RuntimeCommandError(f"Immutable {role} base image has invalid source provenance.") from error
 
 
-def _base_image_platform_configs(digest_reference: str, role: str) -> dict[str, object]:
+def _requested_image_platform(platform: str, variant: object, required_platforms: tuple[str, ...]) -> str:
+    if isinstance(variant, str) and variant:
+        qualified_platform = f"{platform}/{variant}"
+        if qualified_platform in required_platforms:
+            return qualified_platform
+    return platform
+
+
+def _base_image_platform_configs(digest_reference: str, role: str, required_platforms: tuple[str, ...]) -> dict[str, object]:
     images = _inspect_base_image_metadata(digest_reference, role, "--format", "{{json .Image}}")
-    if isinstance(images.get("config"), dict) and isinstance(images.get("os"), str) and isinstance(images.get("architecture"), str):
-        single_platform = f"{images['os'].strip().lower()}/{images['architecture'].strip().lower()}"
+    os_name = images.get("os")
+    architecture = images.get("architecture")
+    if isinstance(images.get("config"), dict) and isinstance(os_name, str) and isinstance(architecture, str):
+        platform = f"{os_name.strip().lower()}/{architecture.strip().lower()}"
         variant = images.get("variant")
-        if isinstance(variant, str) and variant.strip():
-            single_platform += f"/{variant.strip().lower()}"
-        return {single_platform: images}
+        normalized_variant = variant.strip().lower() if isinstance(variant, str) else None
+        return {_requested_image_platform(platform, normalized_variant, required_platforms): images}
     return images
 
 
@@ -3339,7 +3348,7 @@ def resolve_base_image_provenance(
     if manifests is None:
         if not isinstance(metadata.get("config"), dict) or not isinstance(metadata.get("layers"), list):
             raise RuntimeCommandError(f"Immutable {role} base image must be an image manifest or index.")
-        platform_configs = _base_image_platform_configs(digest_reference, role)
+        platform_configs = _base_image_platform_configs(digest_reference, role, required_platforms)
         children = {platform: metadata for platform in required_platforms if platform in platform_configs}
     else:
         if not isinstance(manifests, list):
@@ -3350,9 +3359,7 @@ def resolve_base_image_provenance(
                 continue
             platform_data = descriptor["platform"]
             platform = f"{platform_data.get('os', '')}/{platform_data.get('architecture', '')}"
-            variant = platform_data.get("variant")
-            if isinstance(variant, str) and f"{platform}/{variant}" in required_platforms:
-                platform += f"/{variant}"
+            platform = _requested_image_platform(platform, platform_data.get("variant"), required_platforms)
             if platform not in required_platforms:
                 continue
             if platform in children:
@@ -3387,7 +3394,7 @@ def resolve_base_image_provenance(
             source_pairs.add(index_source)
     else:
         if platform_configs is None:
-            platform_configs = _base_image_platform_configs(digest_reference, role)
+            platform_configs = _base_image_platform_configs(digest_reference, role, required_platforms)
         for platform in required_platforms:
             image = platform_configs.get(platform)
             config = image.get("config") if isinstance(image, dict) else None

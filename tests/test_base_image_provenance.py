@@ -102,6 +102,23 @@ class BaseImageProvenanceTests(unittest.TestCase):
         with self.assertRaises(local_runtime.RuntimeCommandError):
             self._resolve(self.platforms, single=True)
 
+    def test_single_manifest_variant_matches_generic_platform_and_keeps_provenance(self) -> None:
+        platform = "linux/arm64"
+        configured_image = self.configs[self.platforms[0]]
+        configured_image.update(architecture="arm64", variant="v8")
+        configured_image["config"]["Labels"] = copy.deepcopy(self.annotations)
+        manifest = self.manifests[self.descriptors[0]["digest"]]
+        for annotated in (True, False):
+            with self.subTest(annotated=annotated):
+                if not annotated:
+                    manifest.pop("annotations")
+                for requested in (platform, f"{platform}/v8"):
+                    with self.subTest(requested=requested):
+                        provenance = self._resolve((requested,), single=True)
+                        self.assertEqual(provenance.source_ref, self.source_ref)
+                with self.assertRaisesRegex(local_runtime.RuntimeCommandError, "missing target platforms"):
+                    self._resolve((f"{platform}/v9",), single=True)
+
     def test_legacy_label_only_images_keep_index_and_single_platform_support(self) -> None:
         self.index.pop("annotations")
         for manifest in self.manifests.values():
