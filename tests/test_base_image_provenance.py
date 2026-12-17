@@ -52,7 +52,12 @@ class BaseImageProvenanceTests(unittest.TestCase):
             self.inspected_references.append(reference)
             digest = reference.rsplit("@", 1)[1]
             if "--format" in command:
-                payload = self.configs[self.platforms[0]] if single else self.configs
+                if digest == self.digest:
+                    payload = self.configs[self.platforms[0]] if single else self.configs
+                else:
+                    platform = next(item["platform"] for item in self.descriptors if item["digest"] == digest)
+                    platform_name = "/".join(platform[key] for key in ("os", "architecture", "variant") if key in platform)
+                    payload = self.configs[platform_name]
             elif digest == self.digest:
                 payload = self.manifests[self.descriptors[0]["digest"]] if single else self.index
             else:
@@ -102,6 +107,23 @@ class BaseImageProvenanceTests(unittest.TestCase):
         with self.assertRaises(local_runtime.RuntimeCommandError):
             self._resolve(self.platforms, single=True)
 
+    def test_single_manifest_variant_matches_generic_platform_and_keeps_provenance(self) -> None:
+        platform = "linux/arm64"
+        configured_image = self.configs[self.platforms[0]]
+        configured_image.update(architecture="arm64", variant="v8")
+        configured_image["config"]["Labels"] = copy.deepcopy(self.annotations)
+        manifest = self.manifests[self.descriptors[0]["digest"]]
+        for annotated in (True, False):
+            with self.subTest(annotated=annotated):
+                if not annotated:
+                    manifest.pop("annotations")
+                for requested in (platform, f"{platform}/v8"):
+                    with self.subTest(requested=requested):
+                        provenance = self._resolve((requested,), single=True)
+                        self.assertEqual(provenance.source_ref, self.source_ref)
+                with self.assertRaisesRegex(local_runtime.RuntimeCommandError, "missing target platforms"):
+                    self._resolve((f"{platform}/v9",), single=True)
+
     def test_legacy_label_only_images_keep_index_and_single_platform_support(self) -> None:
         self.index.pop("annotations")
         for manifest in self.manifests.values():
@@ -112,6 +134,22 @@ class BaseImageProvenanceTests(unittest.TestCase):
             with self.subTest(single=single):
                 provenance = self._resolve((self.platforms[0],) if single else self.platforms, single=single)
                 self.assertEqual(provenance.source_repository, self.source_repository)
+                self.assertEqual(provenance.source_ref, self.source_ref)
+
+    def test_legacy_index_reads_labels_from_the_selected_variant_manifest(self) -> None:
+        self.index.pop("annotations")
+        for manifest in self.manifests.values():
+            manifest.pop("annotations")
+        for config in self.configs.values():
+            config["config"]["Labels"] = copy.deepcopy(self.annotations)
+        platform = self.platforms[1]
+        self.descriptors[1]["platform"]["variant"] = "v9"
+        variant_platform = f"{platform}/v9"
+        self.configs[variant_platform] = self.configs.pop(platform)
+
+        for requested in (platform, variant_platform):
+            with self.subTest(requested=requested):
+                provenance = self._resolve((self.platforms[0], requested))
                 self.assertEqual(provenance.source_ref, self.source_ref)
 
     def test_missing_and_ambiguous_target_platforms_are_rejected(self) -> None:
