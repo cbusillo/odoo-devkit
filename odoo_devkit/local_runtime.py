@@ -3318,16 +3318,15 @@ def _requested_image_platform(platform: str, variant: object, required_platforms
     return platform
 
 
-def _base_image_platform_configs(digest_reference: str, role: str, required_platforms: tuple[str, ...]) -> dict[str, object]:
-    images = _inspect_base_image_metadata(digest_reference, role, "--format", "{{json .Image}}")
-    os_name = images.get("os")
-    architecture = images.get("architecture")
-    if isinstance(images.get("config"), dict) and isinstance(os_name, str) and isinstance(architecture, str):
-        platform = f"{os_name.strip().lower()}/{architecture.strip().lower()}"
-        variant = images.get("variant")
-        normalized_variant = variant.strip().lower() if isinstance(variant, str) else None
-        return {_requested_image_platform(platform, normalized_variant, required_platforms): images}
-    return images
+def _single_image_platform(image: dict[str, object], required_platforms: tuple[str, ...]) -> str | None:
+    os_name = image.get("os")
+    architecture = image.get("architecture")
+    if not isinstance(image.get("config"), dict) or not isinstance(os_name, str) or not isinstance(architecture, str):
+        return None
+    platform = f"{os_name.strip().lower()}/{architecture.strip().lower()}"
+    variant = image.get("variant")
+    normalized_variant = variant.strip().lower() if isinstance(variant, str) else None
+    return _requested_image_platform(platform, normalized_variant, required_platforms)
 
 
 def resolve_base_image_provenance(
@@ -3344,16 +3343,18 @@ def resolve_base_image_provenance(
         raise RuntimeCommandError(f"Immutable {role} base image has invalid manifest metadata or target platforms.")
     index_source = _base_image_source_pair(metadata.get("annotations"), f"{role} index {digest}")
     manifests = metadata.get("manifests")
-    platform_configs: dict[str, object] | None = None
+    single_config: dict[str, object] | None = None
+    children: dict[str, tuple[str, dict[str, object]]] = {}
     if manifests is None:
         if not isinstance(metadata.get("config"), dict) or not isinstance(metadata.get("layers"), list):
             raise RuntimeCommandError(f"Immutable {role} base image must be an image manifest or index.")
-        platform_configs = _base_image_platform_configs(digest_reference, role, required_platforms)
-        children = {platform: metadata for platform in required_platforms if platform in platform_configs}
+        single_config = _inspect_base_image_metadata(digest_reference, role, "--format", "{{json .Image}}")
+        platform = _single_image_platform(single_config, required_platforms)
+        if platform is not None and platform in required_platforms:
+            children[platform] = (digest_reference, metadata)
     else:
         if not isinstance(manifests, list):
             raise RuntimeCommandError(f"Immutable {role} base image index has invalid manifests.")
-        children: dict[str, dict[str, object]] = {}
         for descriptor in manifests:
             if not isinstance(descriptor, dict) or not isinstance(descriptor.get("platform"), dict):
                 continue
@@ -3367,20 +3368,21 @@ def resolve_base_image_provenance(
             child_digest = descriptor.get("digest")
             if not isinstance(child_digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", child_digest) is None:
                 raise RuntimeCommandError(f"Immutable {role} base image has an invalid manifest digest for {platform}.")
-            child = _inspect_base_image_metadata(f"{repository}@{child_digest}", role, "--raw")
+            child_reference = f"{repository}@{child_digest}"
+            child = _inspect_base_image_metadata(child_reference, role, "--raw")
             if (
                 child.get("schemaVersion") != 2
                 or not isinstance(child.get("config"), dict)
                 or not isinstance(child.get("layers"), list)
             ):
                 raise RuntimeCommandError(f"Immutable {role} base image has an invalid image manifest for {platform}.")
-            children[platform] = child
+            children[platform] = (child_reference, child)
     missing_platforms = set(required_platforms) - children.keys()
     if missing_platforms:
         raise RuntimeCommandError(f"Immutable {role} base image is missing target platforms: {sorted(missing_platforms)}")
     child_sources = {
         platform: _base_image_source_pair(child.get("annotations"), f"{role} {platform} manifest")
-        for platform, child in children.items()
+        for platform, (_, child) in children.items()
     }
     source_pairs: set[tuple[str, str]] = set()
     if index_source is not None or any(source is not None for source in child_sources.values()):
@@ -3393,11 +3395,14 @@ def resolve_base_image_provenance(
         if index_source is not None:
             source_pairs.add(index_source)
     else:
-        if platform_configs is None:
-            platform_configs = _base_image_platform_configs(digest_reference, role, required_platforms)
         for platform in required_platforms:
-            image = platform_configs.get(platform)
-            config = image.get("config") if isinstance(image, dict) else None
+            child_reference, _ = children[platform]
+            image = (
+                single_config
+                if single_config is not None
+                else _inspect_base_image_metadata(child_reference, role, "--format", "{{json .Image}}")
+            )
+            config = image.get("config")
             source = _base_image_source_pair(config.get("Labels") if isinstance(config, dict) else None, role)
             if source is None:
                 raise RuntimeCommandError(f"Immutable {role} base image lacks legacy source/revision labels for {platform}.")
