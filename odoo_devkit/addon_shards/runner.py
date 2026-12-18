@@ -16,6 +16,10 @@ from .inventory import Inventory, read_inventory, same_inventory, split_classes
 EVIDENCE = Path("/tmp/addon-results")
 
 
+def shard_port(part: str) -> str:
+    return str(8069 + int(part))
+
+
 class ParallelRun:
     def __init__(self, arguments: list[str], workers: int, work: Path) -> None:
         self.arguments = arguments
@@ -35,9 +39,9 @@ class ParallelRun:
     def database(self, part: str) -> str:
         return self.seed if part == "seed" else f"{self.seed}_{part}"
 
-    def postgres(self, program: str, *args: str) -> str:
+    def postgres(self, program: str, *args: str, sql_input: str | None = None) -> str:
         return subprocess.run(
-            [program, *self.connection, *args], check=True, capture_output=True, text=True, timeout=30
+            [program, *self.connection, *args], input=sql_input, check=True, capture_output=True, text=True, timeout=30
         ).stdout.strip()
 
     def query(self, database: str, sql: str) -> list[str]:
@@ -54,7 +58,7 @@ class ParallelRun:
             del args[init : init + 2]
             args[args.index("--database") + 1] = db
             args[args.index("--data-dir") + 1] = str(self.work / db)
-            args.extend(["--http-port", str(8069 + int(part))])
+            args.extend(["--http-port", shard_port(part)])
         temp = self.work / part
         temp.mkdir()
         environment = {
@@ -123,6 +127,16 @@ class ParallelRun:
                 db = self.database(part)
                 self.postgres("createdb", "-T", self.seed, db)
                 cleanup.callback(self.drop_clone, db)
+                self.postgres(
+                    "psql",
+                    "-X",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    f"--set=shard_url=http://127.0.0.1:{shard_port(part)}",
+                    "-d",
+                    db,
+                    sql_input="UPDATE ir_config_parameter SET value = :'shard_url' WHERE key IN ('report.url', 'web.base.url');",
+                )
                 dest = self.work / db
                 shutil.copytree(self.seed_data, dest)
                 filestore = dest / "filestore" / self.seed
