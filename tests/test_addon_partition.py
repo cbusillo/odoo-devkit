@@ -3,13 +3,17 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import ModuleType
 from typing import cast
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from odoo_devkit.addon_shards.history import timings_from_archive
@@ -97,10 +101,15 @@ class AddonPartitionTests(unittest.TestCase):
                 timings_from_archive(archive, ["other"], version)
         self.assertCountEqual(split_classes(tests, 2, timings), [[tests[3]], tests[:3] + tests[4:]])
 
-    def test_four_workers_launch_with_isolated_databases_files_and_ports(self) -> None:
+    def test_four_workers_launch_with_isolated_databases_files_ports_and_urls(self) -> None:
         methods = [f"example.tests.Case{i}.test_native" for i in range(7)]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            seed_url = "http://localhost:8069"
+            url_keys = ("report.url", "web.base.url")
+            with closing(sqlite3.connect(root / "ci.sqlite3")) as seed, seed:
+                seed.execute("CREATE TABLE ir_config_parameter (key TEXT PRIMARY KEY, value TEXT)")
+                seed.executemany("INSERT INTO ir_config_parameter VALUES (?, ?)", [(key, seed_url) for key in url_keys])
             data = root / "data"
             (data / "filestore/ci").mkdir(parents=True)
             (data / "filestore/ci/attachment").write_bytes(b"seed")
@@ -130,6 +139,16 @@ class AddonPartitionTests(unittest.TestCase):
             databases = set()
             temp_dirs = set()
 
+            def postgres(program: str, *command_args: str, sql_input: str | None = None) -> None:
+                database_path = root / f"{command_args[-1]}.sqlite3"
+                if program == "createdb":
+                    shutil.copyfile(root / f"{command_args[1]}.sqlite3", database_path)
+                if program == "psql" and sql_input is not None:
+                    variable = next(arg.removeprefix("--set=") for arg in command_args if arg.startswith("--set="))
+                    parameter_name, _, value = variable.partition("=")
+                    with closing(sqlite3.connect(database_path)) as clone, clone:
+                        clone.execute(sql_input.replace(f":'{parameter_name}'", f":{parameter_name}"), {parameter_name: value})
+
             def launch(argv: list[str], *, env: dict[str, str], **_: object) -> Mock:
                 part = env["ADDON_TEST_PART"]
                 with patch.dict(os.environ, env):
@@ -145,7 +164,12 @@ class AddonPartitionTests(unittest.TestCase):
                     db = argv[argv.index("--database") + 1]
                     self.assertNotEqual(db, run.seed)
                     databases.add(db)
-                    ports.add(argv[argv.index("--http-port") + 1])
+                    port = argv[argv.index("--http-port") + 1]
+                    ports.add(port)
+                    with closing(sqlite3.connect(root / f"{db}.sqlite3")) as clone_db:
+                        parameters = dict(clone_db.execute("SELECT key, value FROM ir_config_parameter"))
+                    for key in url_keys:
+                        self.assertEqual(urlsplit(parameters[key]).port, int(port), f"shard {part} {key}")
                     temp_dirs.add(env["TMPDIR"])
                     clone = Path(argv[argv.index("--data-dir") + 1]) / "filestore" / db / "attachment"
                     self.assertEqual(clone.read_bytes(), b"seed")
@@ -157,7 +181,7 @@ class AddonPartitionTests(unittest.TestCase):
             with (
                 patch.object(subprocess, "Popen", side_effect=launch),
                 patch.object(run, "validate", return_value=Inventory()),
-                patch.object(run, "postgres") as postgres,
+                patch.object(run, "postgres", side_effect=postgres) as postgres_mock,
                 patch.object(run, "query", return_value=["postgres", "ci"]),
                 patch("odoo_devkit.addon_shards.runner.EVIDENCE", root),
             ):
@@ -168,5 +192,5 @@ class AddonPartitionTests(unittest.TestCase):
             self.assertCountEqual(executed, methods)
             self.assertEqual((data / "filestore/ci/attachment").read_bytes(), b"seed")
             for database in databases:
-                postgres.assert_any_call("createdb", "-T", "ci", database)
-                postgres.assert_any_call("dropdb", "--force", database)
+                postgres_mock.assert_any_call("createdb", "-T", "ci", database)
+                postgres_mock.assert_any_call("dropdb", "--force", database)

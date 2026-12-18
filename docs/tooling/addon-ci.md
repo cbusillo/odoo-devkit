@@ -238,7 +238,9 @@ post-install class per worker.
 
 Installation and native at-install tests run once. Workers run whole
 post-install classes on separate database and filestore clones, with separate
-Odoo HTTP ports and browser profiles. The seed records what Odoo's
+Odoo HTTP ports and browser profiles. Each clone's `web.base.url` and any
+existing `report.url` point to that worker's HTTP port, so report assets load
+from the worker rendering them. The seed records what Odoo's
 native loader selects. Workers confirm that selection, split by whole class,
 and use the original cross-module browser
 filters. The runner checks each worker's native test identities, browser
