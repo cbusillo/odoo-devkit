@@ -67,8 +67,8 @@ runs:
         fi
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
-        repository: cbusillo/codex-skills
-        ref: 051172a630559d37ecd5165b435b930a1bfdb328
+        repository: cbusillo/agent-catalog
+        ref: 958dc97d31ebf7dc404858d02b9a3950a33b19b5
         path: .style-check-catalog
         persist-credentials: false
     - name: Check new comments
@@ -81,8 +81,8 @@ runs:
         set -euo pipefail
         source_root=$(git -C "$GITHUB_WORKSPACE/$STYLE_CHECK_ROOT" rev-parse --show-toplevel)
         base=$(bash "${{ github.action_path }}/comparison-base.sh" "$source_root" "$STYLE_CHECK_BASE")
-        uv run --no-project --no-config "$GITHUB_WORKSPACE/.style-check-catalog/scripts/check_new_comments.py" \
-          --repo "$source_root" --base "$base" --format github
+        uv run --no-project --no-config --script "$GITHUB_WORKSPACE/.style-check-catalog/checks/new-comments.py" \
+          --repo "$source_root" --base "$base"
     - name: Run addon tests
       if: inputs.style-only != 'true'
       shell: bash
