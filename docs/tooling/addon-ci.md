@@ -14,7 +14,7 @@ provide the community devtools image and derive the Odoo series from an addon
 manifest.
 
 Before the tests, the action runs the shared
-[comment check](https://github.com/cbusillo/codex-skills/blob/main/scripts/check_new_comments.py)
+[comment check](https://github.com/cbusillo/agent-catalog/blob/main/checks/new-comments.py)
 on the complete change. The shared resolver uses the pull request's base SHA,
 or the previous SHA for a push to the default branch. Other branches compare
 with the default branch even after incremental candidate pushes. Events without
@@ -29,8 +29,8 @@ source PRs and candidates containing multiple train entries.
 It fails on new Python comments outside the allowed exceptions; whether a
 docstring is rendered by a tool stays a review rule in
 [Names Instead Of Comments](https://github.com/cbusillo/codex-skills/blob/main/skills/references/python-odoo-style.md#names-instead-of-comments).
-Run it locally with
-`uv run --no-project <codex-skills>/scripts/check_new_comments.py --repo . --base "$(git merge-base origin/main HEAD)"`.
+From the catalog revision pinned by the action, run it locally with
+`uv run --no-project --no-config --script <agent-catalog>/checks/new-comments.py --repo . --base "$(git merge-base origin/main HEAD)"`.
 
 When `command-metadata` declares `qualityGate.lint.ruff`, the action runs that
 command and `qualityGate.format.default` from the declaring repository root before Odoo.
