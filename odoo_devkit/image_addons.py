@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import subprocess
 import tempfile
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,6 +111,8 @@ def export_ide_sources(
         _docker(
             "buildx",
             "build",
+            "--progress",
+            "plain",
             *build_options,
             "--file",
             str(build_file),
@@ -137,12 +142,28 @@ def _project_file(project: Path, name: str | Path) -> Path:
 
 
 def _docker(*arguments: str) -> subprocess.CompletedProcess[str]:
-    try:
-        result = subprocess.run(
-            ["docker", *arguments], capture_output=True, text=True, env=sanitized_subprocess_environment(), timeout=600
-        )
-    except subprocess.TimeoutExpired as error:
-        raise ValueError(f"Docker {arguments[0]} timed out while resolving IDE addon sources") from error
-    if result.returncode:
-        raise ValueError(f"Docker {arguments[0]} could not resolve IDE addon sources: {result.stderr.strip()[-2000:]}")
-    return result
+    command = ["docker", *arguments]
+    operation = "exporting IDE sources" if arguments[:2] == ("buildx", "build") else "resolving IDE addon sources"
+    with subprocess.Popen(  # noqa: S603
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=sanitized_subprocess_environment(),
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=600)
+        except BaseException as error:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            if not isinstance(error, subprocess.TimeoutExpired):
+                raise
+            progress = (error.stderr or b"").decode(errors="replace").strip()[-2000:]
+            detail = f"\n{progress}" if progress else ""
+            message = f"Docker {arguments[0]} timed out while {operation}{detail}"
+            raise ValueError(message) from error
+    if process.returncode:
+        message = f"Docker {arguments[0]} failed while {operation}: {stderr.strip()[-2000:]}"
+        raise ValueError(message)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)

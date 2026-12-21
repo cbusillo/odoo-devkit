@@ -106,6 +106,8 @@ from `workspace.toml`. Repo-addressed sources use their declared repository
 or HTTPS URL and full commit. The local `path` values used for workspace sync
 can be absent on this machine. When Devkit and runtime name the same local
 checkout, the runtime can reuse Devkit's repository address with its own commit.
+Devkit stops a Docker export's process group on timeout or Ctrl-C. Timeout
+errors include recent BuildKit progress when available.
 
 Build preparation uses the external IDE cache and writes untracked project
 metadata in the inspected checkout, including on hosts with no IDE ignore rules. It keeps tracked files and the Git index
