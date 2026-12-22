@@ -11,15 +11,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import tomllib
 import uuid
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal, TypedDict
+from threading import Event
+from typing import Literal, TextIO, TypedDict
 
-from .addon_shards.history import read_timing_history
 from .addon_shards.inventory import PARALLEL_WORKERS
 from .artifact_inputs import effective_artifact_input_sources, load_artifact_inputs_definition
 from .base_python import DEFAULT_ODOO_PLATFORM, read_base_python_catalogs
@@ -35,6 +36,7 @@ DEVTOOLS_PORT_SKIP = re.compile(
 )
 LOG_RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \d+ (?P<level>[A-Z]+) \S+ \S+: ", re.MULTILINE)
 TEST_DATABASE = "addon_ci"
+DATABASE_IMAGE = "postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
 OPTIONAL_ADDON_ROOTS = ("/opt/extra_addons", "/opt/enterprise")
 
 
@@ -60,6 +62,7 @@ class AddonResult(TypedDict, total=False):
     tests: int
     unexpected_log_records: int
     seconds: float
+    cleanup_error: str
 
 
 class TestRunError(ValueError):
@@ -307,6 +310,48 @@ def stage_parallel_tests(workers: int, container: str, output: Path, method_seco
         command(["docker", "cp", str(scripts), f"{container}:/opt/ci-runner"])
 
 
+def require_connected(canceled: Event) -> None:
+    if canceled.is_set():
+        raise InterruptedError("Runner submission canceled")
+
+
+def attach_on_runner(container: str, log_file: TextIO, timeout: int, canceled: Event) -> int:
+    require_connected(canceled)
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(
+        ["docker", "start", "--attach", container], stdout=log_file, stderr=subprocess.STDOUT, env=execution_environment()
+    ) as attached:
+        while not canceled.wait(0.25) and time.monotonic() < deadline:
+            if (status := attached.poll()) is not None:
+                return status
+        attached.kill()
+        require_connected(canceled)
+        raise TimeoutError(f"Odoo did not finish within {timeout} seconds")
+
+
+def list_runner_resources(kind: str, label: str) -> list[str]:
+    options = ["--all"] if kind == "container" else []
+    listing = ["docker", kind, "ls", "--quiet", *options, "--filter", label]
+    return command(listing, capture=True, timeout=60).stdout.split()
+
+
+def remove_runner_resources(token: str) -> None:
+    label = f"label=odoo-addon-ci={token}"
+    failures = []
+    for kind in ("container", "network"):
+        try:
+            owned = list_runner_resources(kind, label)
+            if owned:
+                remove_options = ["--force", "--volumes"] if kind == "container" else []
+                command(["docker", kind, "rm", *remove_options, *owned], capture=True, timeout=60)
+                if list_runner_resources(kind, label):
+                    raise RuntimeError("owned resources still listed")
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            failures.append(f"{kind}: {error}")
+    if failures:
+        raise RuntimeError(f"Runner cleanup failed for {token}: {', '.join(failures)}")
+
+
 def run_tests(
     *,
     image: str,
@@ -319,6 +364,8 @@ def run_tests(
     devkit_checks: bool = False,
     parallel_workers: int | None = None,
     log_ignore: Path | None = None,
+    cached_database: str | None = None,
+    canceled: Event | None = None,
 ) -> None:
     parallel = parallel_workers is not None
     ignore = read_log_ignore(log_ignore) if log_ignore is not None else None
@@ -326,10 +373,14 @@ def run_tests(
         raise ValueError("Use an empty output directory for parallel evidence")
     owned_addons = discover_addons(addons_root)
     install_addons = set(owned_addons)
-    token = f"odoo-addon-ci-{uuid.uuid4().hex[:12]}"
+    token = f"odoo-addon-ci-{uuid.uuid4().hex}"
     database_container = f"{token}-db"
     test_container = f"{token}-tests"
-    image_tag = f"{token}:test"
+    image_tag = image if canceled is not None else f"{token}:test"
+    labels = ["--label", f"odoo-addon-ci={token}"] if canceled is not None else []
+    pull_policy = ["--pull=never"] if canceled is not None else []
+    odoo_limits = ["--cpus", "3", "--memory", "6g"] if canceled is not None else []
+    database_limits = ["--cpus", "1", "--memory", "2g"] if canceled is not None else []
     started = time.monotonic()
     output.mkdir(parents=True, exist_ok=True)
     result: AddonResult = {"addons": owned_addons, "image": image, "odoo_version": version, "state": "failed"}
@@ -348,6 +399,16 @@ def run_tests(
         elif support_root is not None:
             install_addons.update(discover_addons(support_root))
         result["install_addons"] = sorted(install_addons)
+        if canceled is not None:
+            require_connected(canceled)
+            if any(list_runner_resources(kind, "label=odoo-addon-ci") for kind in ("container", "network")):
+                message = "Previous addon CI resources are still present on the runner"
+                raise RuntimeError(message)
+            for cached_image in (image, cached_database):
+                if cached_image is None or not re.fullmatch(r"sha256:[a-f0-9]{64}", cached_image):
+                    raise ValueError("Runner mode requires full cached Docker image IDs for Odoo and PostgreSQL")
+                command(["docker", "image", "inspect", cached_image], capture=True)
+            result["base_image_id"] = image
         with tempfile.TemporaryDirectory(prefix=token, dir=output.parent) as temporary:
             context = Path(temporary)
             external_root = context / "external"
@@ -389,7 +450,7 @@ def run_tests(
                         else:
                             external_paths.append(f"/opt/ci-external/{checkout.name}")
             build_image = image
-            if devkit_checks:
+            if devkit_checks and canceled is None:
                 inspect_image = ["docker", "image", "inspect", image]
                 try:
                     base_metadata = json.loads(command(inspect_image, capture=True).stdout)[0]
@@ -400,7 +461,8 @@ def run_tests(
                 result["base_image_repo_digests"] = base_metadata["RepoDigests"]
                 if result["base_image_repo_digests"]:
                     build_image = result["base_image_repo_digests"][0]
-            build_test_image(build_image, tenant, context, image_tag, support_root=support_root)
+            if canceled is None:
+                build_test_image(build_image, tenant, context, image_tag, support_root=support_root)
         result["test_image_id"] = command(
             ["docker", "image", "inspect", image_tag, "--format", "{{.Id}}"], capture=True
         ).stdout.strip()
@@ -409,6 +471,9 @@ def run_tests(
                 "docker",
                 "run",
                 "--rm",
+                *labels,
+                *pull_policy,
+                *odoo_limits,
                 "--network",
                 "none",
                 "--env",
@@ -428,12 +493,17 @@ def run_tests(
         ).stdout.split()
         if not actual_version.startswith(version + ".") and actual_version != version:
             raise ValueError(f"Expected Odoo {version}, image has {actual_version}")
-        command(["docker", "network", "create", "--internal", token])
+        if canceled is not None:
+            require_connected(canceled)
+        command(["docker", "network", "create", "--internal", *labels, token])
         command(
             [
                 "docker",
                 "run",
                 "--detach",
+                *labels,
+                *pull_policy,
+                *database_limits,
                 "--name",
                 database_container,
                 "--network",
@@ -448,7 +518,7 @@ def run_tests(
                 "POSTGRES_DB=postgres",
                 "--env",
                 "POSTGRES_HOST_AUTH_METHOD=trust",
-                "postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9",
+                cached_database or DATABASE_IMAGE,
             ]
         )
         ready_by = time.monotonic() + 60
@@ -489,6 +559,9 @@ def run_tests(
             "docker",
             "create",
             "--init",
+            *labels,
+            *pull_policy,
+            *odoo_limits,
             "--name",
             test_container,
             "--network",
@@ -529,21 +602,30 @@ def run_tests(
             "--limit-time-real",
             str(timeout),
         ]
+        if canceled is not None:
+            require_connected(canceled)
         command(test_command)
         copy_test_inputs(inputs, test_container, output)
         if parallel_workers is not None:
+            from .addon_shards.history import read_timing_history
+
             (output / "shards").mkdir()
             stage_parallel_tests(parallel_workers, test_container, output, read_timing_history(owned_addons, version))
+        exit_code = 1
         with (output / "odoo.log").open("w", encoding="utf-8") as log_file:
             try:
-                completed = subprocess.run(
-                    ["docker", "start", "--attach", test_container],
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    timeout=timeout,
-                    env=execution_environment(),
-                )
+                if canceled is not None:
+                    exit_code = attach_on_runner(test_container, log_file, timeout, canceled)
+                else:
+                    completed = subprocess.run(
+                        ["docker", "start", "--attach", test_container],
+                        stdout=log_file,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        timeout=timeout,
+                        env=execution_environment(),
+                    )
+                    exit_code = completed.returncode
             except subprocess.TimeoutExpired:
                 if parallel:
                     log_file.write(f"Shared addon deadline expired after {timeout} seconds\n")
@@ -560,14 +642,14 @@ def run_tests(
                     )
                     if collected.returncode:
                         log_file.write(f"Could not collect addon shard evidence: {collected.stderr}\n")
-                        if sys.exc_info()[0] is None and completed.returncode == 0:
+                        if sys.exc_info()[0] is None and exit_code == 0:
                             collected.check_returncode()
         log = (output / "odoo.log").read_text(encoding="utf-8")
         print(log)
         if not parallel:
-            result.update(test_result(log, completed.returncode))
-        elif completed.returncode:
-            raise ValueError(f"Parallel addon validation exited {completed.returncode}; see the shard logs")
+            result.update(test_result(log, exit_code))
+        elif exit_code:
+            raise ValueError(f"Parallel addon validation exited {exit_code}; see the shard logs")
         else:
             count = json.loads((output / "shards/counts.json").read_text())["tests"]
             if type(count) is not int or count <= 0:
@@ -591,11 +673,26 @@ def run_tests(
     finally:
         # Names are generated for this invocation; never enumerate or prune other Docker resources.
         cleanup_failed = []
-        for args in (
-            ["docker", "rm", "--force", "--volumes", test_container, database_container],
-            ["docker", "network", "rm", token],
-            ["docker", "image", "rm", image_tag],
-        ):
+        runner_cleanup_error = None
+        if canceled is not None:
+            try:
+                remove_runner_resources(token)
+            except RuntimeError:
+                try:
+                    remove_runner_resources(token)
+                except RuntimeError as error:
+                    runner_cleanup_error = error
+                    result.update(state="failed", cleanup_error=str(error))
+        cleanup_commands = (
+            ()
+            if canceled is not None
+            else (
+                ["docker", "rm", "--force", "--volumes", test_container, database_container],
+                ["docker", "network", "rm", token],
+                ["docker", "image", "rm", image_tag],
+            )
+        )
+        for args in cleanup_commands:
             try:
                 removed = subprocess.run(
                     args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, env=execution_environment()
@@ -616,6 +713,8 @@ def run_tests(
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary_file:
                 summary_file.write(summary)
+        if runner_cleanup_error is not None:
+            raise runner_cleanup_error
         if cleanup_failed and sys.exc_info()[0] is None:
             raise RuntimeError(f"Failed to remove disposable addon resources: {cleanup_failed}")
 
@@ -623,6 +722,7 @@ def run_tests(
 def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image")
+    parser.add_argument("--runner", action="store_true", help="Use the configured heavy runner and its cached images")
     parser.add_argument("--odoo-version")
     parser.add_argument("--addons-root", type=Path, required=True)
     parser.add_argument("--support-root", type=Path)
@@ -642,9 +742,17 @@ def argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main(argv: list[str] | None = None, *, cached_database: str | None = None, canceled: Event | None = None) -> None:
     parser = argument_parser()
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(argv)
+    if arguments.runner:
+        from .addon_ci_runner import run_on_runner
+
+        try:
+            status = run_on_runner(arguments, ROOT)
+        except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        raise SystemExit(status)
     if arguments.tenant:
         manifest = load_workspace_manifest(arguments.tenant.resolve() / "workspace.toml")
         arguments.image = arguments.image or manifest.build.base_devtools_image
@@ -666,6 +774,8 @@ def main() -> None:
         devkit_checks=arguments.devkit_checks,
         parallel_workers=arguments.parallel_workers,
         log_ignore=arguments.log_ignore.resolve() if arguments.log_ignore else None,
+        cached_database=cached_database,
+        canceled=canceled,
     )
 
 

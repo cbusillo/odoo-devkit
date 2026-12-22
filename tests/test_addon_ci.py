@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from threading import Event
+from typing import Any, TextIO
 from unittest.mock import patch
 
 from odoo_devkit import addon_ci
@@ -387,7 +388,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 patch.object(addon_ci, "command", side_effect=docker_command),
                 patch.object(addon_ci, "copy_test_inputs"),
                 patch.object(addon_ci, "stage_parallel_tests"),
-                patch.object(addon_ci, "read_timing_history", return_value={}),
+                patch("odoo_devkit.addon_shards.history.read_timing_history", return_value={}),
                 patch.object(subprocess, "run", side_effect=run_process),
             ):
                 for workers in (None, 2):
@@ -404,3 +405,71 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                                     run(**arguments, log_ignore=ignore)
                             evidence = json.loads((output / "result.json").read_text())
                             self.assertEqual(evidence["unexpected_log_records"], 0 if passes else 1)
+
+    def test_cached_suite_removes_only_its_resources_on_failure_and_cancellation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            addon = root / "addons/owned"
+            addon.mkdir(parents=True)
+            (addon / "__manifest__.py").write_text("{}")
+
+            def assert_cleanup(disconnected: bool) -> None:
+                resources = {
+                    "foreign-container": ("container", "foreign"),
+                    "foreign-network": ("network", "foreign"),
+                }
+
+                def docker_command(
+                    args: list[str], *, capture: bool = False, timeout: int = 1800
+                ) -> subprocess.CompletedProcess[str]:
+                    output = ""
+                    match args[1:3]:
+                        case ["run", _] if "--name" in args:
+                            resources["database"] = ("container", args[args.index("--label") + 1])
+                        case ["run", _]:
+                            output = "20.0"
+                        case ["network", "create"]:
+                            resources["network"] = ("network", args[args.index("--label") + 1])
+                        case ["create", _]:
+                            resources["suite"] = ("container", args[args.index("--label") + 1])
+                        case [kind, "ls"]:
+                            label = args[args.index("--filter") + 1].removeprefix("label=")
+                            output = "\n".join(name for name, value in resources.items() if value == (kind, label))
+                        case [_, "rm"]:
+                            for name in args[3:]:
+                                if not name.startswith("--"):
+                                    del resources[name]
+                        case ["image", "inspect"]:
+                            output = args[3]
+                    return subprocess.CompletedProcess(args, 0, output, "")
+
+                def attach(_container: str, log_file: TextIO, _timeout: int, canceled: Event) -> int:
+                    if disconnected:
+                        canceled.set()
+                        raise InterruptedError("fixture disconnected")
+                    log_file.write("1 failed, 0 error(s) of 1 tests\n")
+                    return 1
+
+                with (
+                    patch.object(addon_ci, "command", side_effect=docker_command),
+                    patch.object(addon_ci, "copy_test_inputs"),
+                    patch.object(addon_ci, "attach_on_runner", side_effect=attach),
+                    patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")),
+                    self.assertRaises(InterruptedError if disconnected else addon_ci.TestRunError),
+                ):
+                    addon_ci.run_tests(
+                        image="sha256:" + "a" * 64,
+                        version="20.0",
+                        addons_root=addon.parent,
+                        support_root=None,
+                        tenant=None,
+                        output=root / str(disconnected),
+                        timeout=60,
+                        cached_database="sha256:" + "b" * 64,
+                        canceled=Event(),
+                    )
+                assert set(resources) == {"foreign-container", "foreign-network"}
+
+            for interrupted in (False, True):
+                with self.subTest(interrupted=interrupted):
+                    assert_cleanup(interrupted)
