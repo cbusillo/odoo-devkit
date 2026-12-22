@@ -414,7 +414,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
             addon.mkdir(parents=True)
             (addon / "__manifest__.py").write_text("{}")
 
-            def assert_cleanup(disconnected: bool, *, other_slot: int | None = 1) -> None:
+            def assert_cleanup(*, disconnected: bool, other_slot: int | None = 1) -> None:
                 slot = RunnerSlot(index=0, count=2, lock_fd=42)
                 stale = other_slot in (None, slot.index)
                 foreign_labels = (
@@ -428,21 +428,20 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 }
 
                 def docker_command(
-                    args: list[str], *, capture: bool = False, timeout: int = 1800, pass_fds: tuple[int, ...] = ()
+                    args: list[str], *, pass_fds: tuple[int, ...] = (), **_options: object
                 ) -> subprocess.CompletedProcess[str]:
                     output = ""
                     labels = {args[index + 1] for index, arg in enumerate(args) if arg == "--label"}
-                    if labels:
-                        assert pass_fds == (slot.lock_fd,)
                     match args[1:3]:
-                        case ["run", _] if "--name" in args:
-                            resources["database"] = ("container", labels)
-                        case ["run", _]:
+                        case ["run", "--rm"]:
+                            assert pass_fds == (slot.lock_fd,)
                             output = "20.0"
+                        case ["run" | "create", _]:
+                            assert pass_fds == (slot.lock_fd,)
+                            resources[args[args.index("--name") + 1]] = ("container", labels)
                         case ["network", "create"]:
-                            resources["network"] = ("network", labels)
-                        case ["create", _]:
-                            resources["suite"] = ("container", labels)
+                            assert pass_fds == (slot.lock_fd,)
+                            resources[args[-1]] = ("network", labels)
                         case [kind, "ls"]:
                             label = args[args.index("--filter") + 1].removeprefix("label=")
                             output = "\n".join(
@@ -487,13 +486,13 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                         runner_slot=slot,
                     )
                 if stale:
-                    assert "resources" in str(failure.exception) and "still present" in str(failure.exception)
+                    assert "still present" in str(failure.exception)
                 assert set(resources) == {"foreign-container", "foreign-network"}
 
             for interrupted in (False, True):
                 with self.subTest(interrupted=interrupted):
-                    assert_cleanup(interrupted)
+                    assert_cleanup(disconnected=interrupted)
 
             for stale_slot in (0, None):
                 with self.subTest(stale_slot=stale_slot):
-                    assert_cleanup(False, other_slot=stale_slot)
+                    assert_cleanup(disconnected=False, other_slot=stale_slot)

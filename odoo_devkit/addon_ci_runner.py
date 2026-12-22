@@ -170,7 +170,8 @@ def try_runner_slot(lock_dir: Path, held: ExitStack) -> RunnerSlot | None:
             msg = "Runner must have at least one existing slot"
             raise ValueError(msg)
         for index in range(count):
-            handle = held.enter_context((lock_dir / f"slot-{index}.lock").open("rb"))
+            descriptor = os.open(lock_dir / f"slot-{index}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            handle = held.enter_context(os.fdopen(descriptor, "rb"))
             if try_lock(handle):
                 return RunnerSlot(index, count, handle.fileno())
             handle.close()

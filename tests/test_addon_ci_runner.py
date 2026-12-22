@@ -47,6 +47,7 @@ class AddonRunnerTests(unittest.TestCase):
     def test_two_jobs_hold_distinct_slots_concurrently() -> None:
         with tempfile.TemporaryDirectory() as temporary:
             lock_dir = make_locks(Path(temporary))
+            (lock_dir / "slot-1.lock").unlink()
             canceled = Event()
             deadline = Timer(5, canceled.set)
             deadline.start()
@@ -71,11 +72,11 @@ class AddonRunnerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             lock_dir = make_locks(Path(temporary))
-            waiting, canceled, exited = Event(), Waiting(), Event()
+            waiting, canceled, entered, exited = Event(), Waiting(), Event(), Event()
 
             def run() -> None:
                 with self.assertRaises(InterruptedError), addon_ci_runner.lock_runner(lock_dir, canceled):
-                    self.fail("Admitted while queue control was held")
+                    entered.set()
                 exited.set()
 
             with (lock_dir / "queue.lock").open("rb") as queue:
@@ -91,6 +92,7 @@ class AddonRunnerTests(unittest.TestCase):
                     canceled.set()
                     job.join(5)
                 assert exited.is_set()
+                assert not entered.is_set()
 
     def test_custody_blocks_only_its_slot(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -101,8 +103,9 @@ class AddonRunnerTests(unittest.TestCase):
                 custody.write_text("owned by a previous job")
                 with addon_ci_runner.lock_runner(lock_dir, Event()) as second:
                     assert second.index == 1
-            with self.assertRaisesRegex(RuntimeError, "custody for slot 0"), addon_ci_runner.lock_runner(lock_dir, Event()):
-                self.fail("Admitted into a slot with unresolved custody")
+            with self.assertRaisesRegex(RuntimeError, "custody for slot 0"):
+                with addon_ci_runner.lock_runner(lock_dir, Event()) as unexpected:
+                    self.assertNotEqual(unexpected.index, 0)
             assert custody.read_text() == "owned by a previous job"
 
     @staticmethod

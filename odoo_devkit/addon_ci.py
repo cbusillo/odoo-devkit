@@ -175,7 +175,7 @@ def execution_environment() -> dict[str, str]:
 def command(
     args: list[str], *, capture: bool = False, timeout: int = 1800, pass_fds: tuple[int, ...] = ()
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    return subprocess.run(  # noqa: S603
         args, check=True, text=True, capture_output=capture, timeout=timeout, env=execution_environment(), pass_fds=pass_fds
     )
 
@@ -427,7 +427,8 @@ def run_tests(
         if canceled is not None:
             require_connected(canceled)
             if runner_slot is None:
-                raise ValueError("Runner mode requires an acquired slot")
+                message = "Runner mode requires an acquired slot"
+                raise ValueError(message)
             if any(list_runner_resources(kind, f"label={slot_label}") for kind in ("container", "network")):
                 message = f"Previous addon CI resources are still present in slot {runner_slot.index}"
                 raise RuntimeError(message)
