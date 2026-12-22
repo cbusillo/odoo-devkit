@@ -123,6 +123,45 @@ on Chris-Studio; temporary build contexts stay beside that directory. The catalo
 Python requirement is installed before offline lock checks. This runner
 uses only throwaway containers, never an installed runtime or Client data.
 
+## Run a suite on the heavy runner
+
+Use the same addon test command with `--runner` from a devkit checkout. This
+mode runs a serial suite against a fresh PostgreSQL database on the isolated
+runner. Supply an Odoo test image that already contains the suite's Python
+dependencies. Both images must be present on the guest by their full Docker
+image IDs. Use the platform-specific image configuration digest for each ID.
+
+```bash
+ODOO_ADDON_CI_RUNNER=/path/to/private/runner.json \
+  uv run --locked python -m odoo_devkit.addon_ci --runner \
+  --image sha256:<cached-odoo-image-id> --odoo-version 20.0 \
+  --addons-root tests/live_odoo/addons --support-root /path/to/sparse-support \
+  --devkit-checks --output /path/to/task-evidence/addon-tests
+```
+
+The private configuration contains a `command` argv array, an absolute guest
+`lock_dir`, and the guest's `database_image` ID. The command accepts one
+additional shell command argument and executes it on the verified guest.
+It must provide a non-interactive, binary-safe stream on standard input and
+output. A direct SSH route can use an argv array such as
+`["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "runner-alias"]`.
+Use a private wrapper when reaching the guest through a host operator route.
+The guest needs Linux, Python 3.13 or newer, the local Docker socket and access
+to the existing heavy-run queue directory. Point `lock_dir` at that directory
+so both entrypoints share its slot locks during the transition.
+
+Each suite takes one free slot and holds it through cleanup. If all slots are
+busy, submissions wait without holding a slot. Unresolved custody or leftover
+Devkit containers or networks in the selected slot require operator recovery.
+Suites use private Docker networks and cached images. The existing 4 CPU and
+8 GiB allocation is divided across configured slots, then split between Odoo
+and PostgreSQL. Addon and support directories supply ordinary Git-tracked source files
+from the working checkout. Stage new suite files or ignore local files before
+submitting the run. Choose a fresh output directory for the Odoo log
+and JSON result. Closing the client connection cancels the suite and leaves
+the guest responsible for cleanup. A transport failure may prevent the client
+from receiving evidence, so verify guest cleanup before retrying.
+
 ## Odoo log check
 
 A caller opts in by passing `--log-ignore <file>`, or the action's `log-ignore`
