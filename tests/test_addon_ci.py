@@ -407,6 +407,14 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                             evidence = json.loads((output / "result.json").read_text())
                             self.assertEqual(evidence["unexpected_log_records"], 0 if passes else 1)
 
+    @staticmethod
+    def test_runner_attach_inherits_slot_lock() -> None:
+        with tempfile.TemporaryFile(mode="w") as log, patch.object(subprocess, "Popen") as popen:
+            popen.return_value.__enter__.return_value.poll.return_value = 0
+            lock_fd = log.fileno()
+            assert addon_ci.attach_on_runner("suite", log, 5, Event(), lock_fd=lock_fd) == 0
+            assert popen.call_args.kwargs["pass_fds"] == (lock_fd,)
+
     def test_cached_suite_ignores_another_slot_and_preserves_crashed_resources(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -458,7 +466,8 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                             output = args[3]
                     return subprocess.CompletedProcess(args, 0, output, "")
 
-                def attach(_container: str, log_file: TextIO, _timeout: int, canceled: Event) -> int:
+                def attach(_container: str, log_file: TextIO, _timeout: int, canceled: Event, *, lock_fd: int) -> int:
+                    assert lock_fd == slot.lock_fd
                     if disconnected:
                         canceled.set()
                         raise InterruptedError("fixture disconnected")

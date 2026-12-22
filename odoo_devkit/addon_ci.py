@@ -324,11 +324,15 @@ def require_connected(canceled: Event) -> None:
         raise InterruptedError("Runner submission canceled")
 
 
-def attach_on_runner(container: str, log_file: TextIO, timeout: int, canceled: Event) -> int:
+def attach_on_runner(container: str, log_file: TextIO, timeout: int, canceled: Event, *, lock_fd: int) -> int:
     require_connected(canceled)
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(
-        ["docker", "start", "--attach", container], stdout=log_file, stderr=subprocess.STDOUT, env=execution_environment()
+    with subprocess.Popen(  # noqa: S603
+        ["docker", "start", "--attach", container],  # noqa: S607
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+        env=execution_environment(),
+        pass_fds=(lock_fd,),
     ) as attached:
         while not canceled.wait(0.25) and time.monotonic() < deadline:
             if (status := attached.poll()) is not None:
@@ -645,8 +649,8 @@ def run_tests(
         exit_code = 1
         with (output / "odoo.log").open("w", encoding="utf-8") as log_file:
             try:
-                if canceled is not None:
-                    exit_code = attach_on_runner(test_container, log_file, timeout, canceled)
+                if canceled is not None and runner_slot is not None:
+                    exit_code = attach_on_runner(test_container, log_file, timeout, canceled, lock_fd=runner_slot.lock_fd)
                 else:
                     completed = subprocess.run(
                         ["docker", "start", "--attach", test_container],
