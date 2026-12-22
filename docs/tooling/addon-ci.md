@@ -150,10 +150,12 @@ The guest needs Linux, Python 3.13 or newer, the local Docker socket and access
 to the existing heavy-run queue directory. Point `lock_dir` at that directory
 so both entrypoints share its slot locks during the transition.
 
-The runner takes all existing slots while the suite runs and waits for active
-heavy jobs to release them. It uses an internal Docker network, caps the Odoo
-and PostgreSQL containers, and reads the two cached images without changing
-them. Addon and support directories supply ordinary Git-tracked source files
+Each suite takes one free slot and holds it through cleanup. If all slots are
+busy, submissions wait without holding a slot. Unresolved custody or leftover
+Devkit containers or networks in the selected slot require operator recovery.
+Suites use private Docker networks and cached images. The existing 4 CPU and
+8 GiB allocation is divided across configured slots, then split between Odoo
+and PostgreSQL. Addon and support directories supply ordinary Git-tracked source files
 from the working checkout. Stage new suite files or ignore local files before
 submitting the run. Choose a fresh output directory for the Odoo log
 and JSON result. Closing the client connection cancels the suite and leaves

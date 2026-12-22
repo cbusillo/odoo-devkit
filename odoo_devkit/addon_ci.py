@@ -17,15 +17,20 @@ import time
 import tomllib
 import uuid
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from threading import Event
-from typing import Literal, TextIO, TypedDict
+from typing import TYPE_CHECKING, Literal, TextIO, TypedDict
 
 from .addon_shards.inventory import PARALLEL_WORKERS
 from .artifact_inputs import effective_artifact_input_sources, load_artifact_inputs_definition
 from .base_python import DEFAULT_ODOO_PLATFORM, read_base_python_catalogs
 from .dependency_workspace import derive_base_python_lock, stage_publishable_dependency_workspace
 from .manifest import WorkspaceManifest, load_workspace_manifest
+
+if TYPE_CHECKING:
+    from .addon_ci_runner import RunnerSlot
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SUMMARY = re.compile(r"(\d+) failed, (\d+) error[(]s[)] of (\d+) tests")
@@ -167,8 +172,12 @@ def execution_environment() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key not in {"ADDON_CI_SOURCE_TOKEN", "ADDON_CI_HISTORY_TOKEN"}}
 
 
-def command(args: list[str], *, capture: bool = False, timeout: int = 1800) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, check=True, text=True, capture_output=capture, timeout=timeout, env=execution_environment())
+def command(
+    args: list[str], *, capture: bool = False, timeout: int = 1800, pass_fds: tuple[int, ...] = ()
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args, check=True, text=True, capture_output=capture, timeout=timeout, env=execution_environment(), pass_fds=pass_fds
+    )
 
 
 def fetch_source(args: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
@@ -336,7 +345,7 @@ def list_runner_resources(kind: str, label: str) -> list[str]:
 
 
 def remove_runner_resources(token: str) -> None:
-    label = f"label=odoo-addon-ci={token}"
+    label = f"label=odoo-addon-ci-run={token}"
     failures = []
     for kind in ("container", "network"):
         try:
@@ -350,6 +359,12 @@ def remove_runner_resources(token: str) -> None:
             failures.append(f"{kind}: {error}")
     if failures:
         raise RuntimeError(f"Runner cleanup failed for {token}: {', '.join(failures)}")
+
+
+def runner_limits(cpus: int, gibibytes: int, slot_count: int) -> list[str]:
+    nano_cpus = cpus * 10**9 // slot_count
+    memory = (gibibytes << 30) // slot_count
+    return ["--cpus", f"{nano_cpus / 10**9:.9f}", "--memory", str(memory), "--memory-swap", str(memory)]
 
 
 def run_tests(
@@ -366,6 +381,7 @@ def run_tests(
     log_ignore: Path | None = None,
     cached_database: str | None = None,
     canceled: Event | None = None,
+    runner_slot: RunnerSlot | None = None,
 ) -> None:
     parallel = parallel_workers is not None
     ignore = read_log_ignore(log_ignore) if log_ignore is not None else None
@@ -377,10 +393,19 @@ def run_tests(
     database_container = f"{token}-db"
     test_container = f"{token}-tests"
     image_tag = image if canceled is not None else f"{token}:test"
-    labels = ["--label", f"odoo-addon-ci={token}"] if canceled is not None else []
-    pull_policy = ["--pull=never"] if canceled is not None else []
-    odoo_limits = ["--cpus", "3", "--memory", "6g"] if canceled is not None else []
-    database_limits = ["--cpus", "1", "--memory", "2g"] if canceled is not None else []
+    labels = []
+    pull_policy = []
+    odoo_limits = []
+    database_limits = []
+    create_resource = command
+    slot_label = ""
+    if runner_slot is not None:
+        slot_label = f"odoo-addon-ci-slot={runner_slot.index}"
+        labels = ["--label", f"odoo-addon-ci-run={token}", "--label", slot_label]
+        pull_policy = ["--pull=never"]
+        odoo_limits = runner_limits(3, 6, runner_slot.count)
+        database_limits = runner_limits(1, 2, runner_slot.count)
+        create_resource = partial(command, pass_fds=(runner_slot.lock_fd,))
     started = time.monotonic()
     output.mkdir(parents=True, exist_ok=True)
     result: AddonResult = {"addons": owned_addons, "image": image, "odoo_version": version, "state": "failed"}
@@ -401,8 +426,13 @@ def run_tests(
         result["install_addons"] = sorted(install_addons)
         if canceled is not None:
             require_connected(canceled)
+            if runner_slot is None:
+                raise ValueError("Runner mode requires an acquired slot")
+            if any(list_runner_resources(kind, f"label={slot_label}") for kind in ("container", "network")):
+                message = f"Previous addon CI resources are still present in slot {runner_slot.index}"
+                raise RuntimeError(message)
             if any(list_runner_resources(kind, "label=odoo-addon-ci") for kind in ("container", "network")):
-                message = "Previous addon CI resources are still present on the runner"
+                message = "Previous addon CI resources without a slot are still present on the runner"
                 raise RuntimeError(message)
             for cached_image in (image, cached_database):
                 if cached_image is None or not re.fullmatch(r"sha256:[a-f0-9]{64}", cached_image):
@@ -466,7 +496,7 @@ def run_tests(
         result["test_image_id"] = command(
             ["docker", "image", "inspect", image_tag, "--format", "{{.Id}}"], capture=True
         ).stdout.strip()
-        actual_version, *image_addon_roots = command(
+        actual_version, *image_addon_roots = create_resource(
             [
                 "docker",
                 "run",
@@ -495,8 +525,8 @@ def run_tests(
             raise ValueError(f"Expected Odoo {version}, image has {actual_version}")
         if canceled is not None:
             require_connected(canceled)
-        command(["docker", "network", "create", "--internal", *labels, token])
-        command(
+        create_resource(["docker", "network", "create", "--internal", *labels, token])
+        create_resource(
             [
                 "docker",
                 "run",
@@ -604,7 +634,7 @@ def run_tests(
         ]
         if canceled is not None:
             require_connected(canceled)
-        command(test_command)
+        create_resource(test_command)
         copy_test_inputs(inputs, test_container, output)
         if parallel_workers is not None:
             from .addon_shards.history import read_timing_history
@@ -742,7 +772,13 @@ def argument_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None, *, cached_database: str | None = None, canceled: Event | None = None) -> None:
+def main(
+    argv: list[str] | None = None,
+    *,
+    cached_database: str | None = None,
+    canceled: Event | None = None,
+    runner_slot: RunnerSlot | None = None,
+) -> None:
     parser = argument_parser()
     arguments = parser.parse_args(argv)
     if arguments.runner:
@@ -776,6 +812,7 @@ def main(argv: list[str] | None = None, *, cached_database: str | None = None, c
         log_ignore=arguments.log_ignore.resolve() if arguments.log_ignore else None,
         cached_database=cached_database,
         canceled=canceled,
+        runner_slot=runner_slot,
     )
 
 

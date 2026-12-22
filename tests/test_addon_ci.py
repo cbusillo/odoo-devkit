@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from odoo_devkit import addon_ci
 from odoo_devkit.addon_ci import command, discover_addons, fetch_source, test_result
+from odoo_devkit.addon_ci_runner import RunnerSlot
 from odoo_devkit.base_python import BasePythonCatalog
 from odoo_devkit.dependency_workspace import derive_base_python_lock
 from tests.git_fixture import commit_fixture_repository, init_fixture_repository
@@ -406,35 +407,50 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                             evidence = json.loads((output / "result.json").read_text())
                             self.assertEqual(evidence["unexpected_log_records"], 0 if passes else 1)
 
-    def test_cached_suite_removes_only_its_resources_on_failure_and_cancellation(self) -> None:
+    def test_cached_suite_ignores_another_slot_and_preserves_crashed_resources(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             addon = root / "addons/owned"
             addon.mkdir(parents=True)
             (addon / "__manifest__.py").write_text("{}")
 
-            def assert_cleanup(disconnected: bool) -> None:
+            def assert_cleanup(disconnected: bool, *, other_slot: int | None = 1) -> None:
+                slot = RunnerSlot(index=0, count=2, lock_fd=42)
+                stale = other_slot in (None, slot.index)
+                foreign_labels = (
+                    {"odoo-addon-ci=foreign"}
+                    if other_slot is None
+                    else {"odoo-addon-ci-run=foreign", f"odoo-addon-ci-slot={other_slot}"}
+                )
                 resources = {
-                    "foreign-container": ("container", "foreign"),
-                    "foreign-network": ("network", "foreign"),
+                    "foreign-container": ("container", foreign_labels),
+                    "foreign-network": ("network", foreign_labels),
                 }
 
                 def docker_command(
-                    args: list[str], *, capture: bool = False, timeout: int = 1800
+                    args: list[str], *, capture: bool = False, timeout: int = 1800, pass_fds: tuple[int, ...] = ()
                 ) -> subprocess.CompletedProcess[str]:
                     output = ""
+                    labels = {args[index + 1] for index, arg in enumerate(args) if arg == "--label"}
+                    if labels:
+                        assert pass_fds == (slot.lock_fd,)
                     match args[1:3]:
                         case ["run", _] if "--name" in args:
-                            resources["database"] = ("container", args[args.index("--label") + 1])
+                            resources["database"] = ("container", labels)
                         case ["run", _]:
                             output = "20.0"
                         case ["network", "create"]:
-                            resources["network"] = ("network", args[args.index("--label") + 1])
+                            resources["network"] = ("network", labels)
                         case ["create", _]:
-                            resources["suite"] = ("container", args[args.index("--label") + 1])
+                            resources["suite"] = ("container", labels)
                         case [kind, "ls"]:
                             label = args[args.index("--filter") + 1].removeprefix("label=")
-                            output = "\n".join(name for name, value in resources.items() if value == (kind, label))
+                            output = "\n".join(
+                                name
+                                for name, (resource_kind, resource_labels) in resources.items()
+                                if resource_kind == kind
+                                and (label in resource_labels or any(key.partition("=")[0] == label for key in resource_labels))
+                            )
                         case [_, "rm"]:
                             for name in args[3:]:
                                 if not name.startswith("--"):
@@ -450,12 +466,13 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                     log_file.write("1 failed, 0 error(s) of 1 tests\n")
                     return 1
 
+                expected = RuntimeError if stale else InterruptedError if disconnected else addon_ci.TestRunError
                 with (
                     patch.object(addon_ci, "command", side_effect=docker_command),
                     patch.object(addon_ci, "copy_test_inputs"),
                     patch.object(addon_ci, "attach_on_runner", side_effect=attach),
                     patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")),
-                    self.assertRaises(InterruptedError if disconnected else addon_ci.TestRunError),
+                    self.assertRaises(expected) as failure,
                 ):
                     addon_ci.run_tests(
                         image="sha256:" + "a" * 64,
@@ -463,13 +480,20 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                         addons_root=addon.parent,
                         support_root=None,
                         tenant=None,
-                        output=root / str(disconnected),
+                        output=root / f"{disconnected}-{other_slot}",
                         timeout=60,
                         cached_database="sha256:" + "b" * 64,
                         canceled=Event(),
+                        runner_slot=slot,
                     )
+                if stale:
+                    assert "resources" in str(failure.exception) and "still present" in str(failure.exception)
                 assert set(resources) == {"foreign-container", "foreign-network"}
 
             for interrupted in (False, True):
                 with self.subTest(interrupted=interrupted):
                     assert_cleanup(interrupted)
+
+            for stale_slot in (0, None):
+                with self.subTest(stale_slot=stale_slot):
+                    assert_cleanup(False, other_slot=stale_slot)

@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, Timer
 from unittest.mock import patch
 
 from odoo_devkit import addon_ci, addon_ci_runner
@@ -43,37 +43,67 @@ class AddonRunnerTests(unittest.TestCase):
         assert addon_ci_runner.CONFIG_ENV in stderr.getvalue()
         popen.assert_not_called()
 
-    def test_existing_slot_blocks_admission_and_all_slots_stay_locked_through_run(self) -> None:
+    @staticmethod
+    def test_two_jobs_hold_distinct_slots_concurrently() -> None:
         with tempfile.TemporaryDirectory() as temporary:
             lock_dir = make_locks(Path(temporary))
-            entered, released, cancel = Event(), Event(), Event()
+            canceled = Event()
+            deadline = Timer(5, canceled.set)
+            deadline.start()
+            try:
+                with (
+                    addon_ci_runner.lock_runner(lock_dir, canceled) as first,
+                    addon_ci_runner.lock_runner(lock_dir, canceled) as second,
+                ):
+                    assert {first.index, second.index} == set(range(first.count))
+                    for job in (first, second):
+                        with (lock_dir / f"slot-{job.index}.lock").open("rb") as handle:
+                            assert not addon_ci_runner.try_lock(handle)
+            finally:
+                deadline.cancel()
+                deadline.join()
+
+    def test_waiting_for_queue_control_holds_no_slot(self) -> None:
+        class Waiting(Event):
+            def wait(self, timeout: float | None = None) -> bool:
+                waiting.set()
+                return super().wait(timeout)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            lock_dir = make_locks(Path(temporary))
+            waiting, canceled, exited = Event(), Waiting(), Event()
 
             def run() -> None:
-                with addon_ci_runner.lock_runner(lock_dir, cancel):
-                    entered.set()
-                    released.wait(5)
+                with self.assertRaises(InterruptedError), addon_ci_runner.lock_runner(lock_dir, canceled):
+                    self.fail("Admitted while queue control was held")
+                exited.set()
 
-            with (lock_dir / "slot-1.lock").open("rb") as legacy:
-                fcntl.flock(legacy, fcntl.LOCK_EX)
+            with (lock_dir / "queue.lock").open("rb") as queue:
+                fcntl.flock(queue, fcntl.LOCK_EX)
                 job = Thread(target=run)
                 job.start()
-                assert not entered.wait(0.4)
-            try:
-                assert entered.wait(5)
-                for index in range(2):
-                    with (lock_dir / f"slot-{index}.lock").open("rb") as slot:
-                        try:
-                            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            continue
-                        self.fail(f"legacy slot {index} was available during the suite")
-            finally:
-                released.set()
-                cancel.set()
-                job.join(6)
-            assert not job.is_alive()
-            with (lock_dir / "slot-1.lock").open("rb") as slot:
-                fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    assert waiting.wait(5)
+                    for index in range(2):
+                        with (lock_dir / f"slot-{index}.lock").open("rb") as handle:
+                            assert addon_ci_runner.try_lock(handle)
+                finally:
+                    canceled.set()
+                    job.join(5)
+                assert exited.is_set()
+
+    def test_custody_blocks_only_its_slot(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            lock_dir = make_locks(Path(temporary))
+            with (lock_dir / "slot-0.lock").open("rb") as legacy:
+                fcntl.flock(legacy, fcntl.LOCK_EX)
+                custody = lock_dir / "custody-0"
+                custody.write_text("owned by a previous job")
+                with addon_ci_runner.lock_runner(lock_dir, Event()) as second:
+                    assert second.index == 1
+            with self.assertRaisesRegex(RuntimeError, "custody for slot 0"), addon_ci_runner.lock_runner(lock_dir, Event()):
+                self.fail("Admitted into a slot with unresolved custody")
+            assert custody.read_text() == "owned by a previous job"
 
     @staticmethod
     def test_sparse_checkout_supplies_only_materialized_tracked_files() -> None:
@@ -104,7 +134,7 @@ import sys
 from pathlib import Path
 from threading import Event
 
-def main(argv: list[str], *, cached_database: str, canceled: Event) -> None:
+def main(argv: list[str], *, cached_database: str, canceled: Event, runner_slot: object) -> None:
     marker = Path(argv[0])
     marker.write_text(str(Path.cwd()))
     scratch = Path("owned-workload-state")

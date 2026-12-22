@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from threading import Event, Thread
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 CONFIG_ENV = "ODOO_ADDON_CI_RUNNER"
 CANCELED = 128 + signal.SIGINT
@@ -147,35 +147,52 @@ def exchange(command: list[str], payload: BinaryIO, evidence: BinaryIO) -> int:
             signal.signal(signal.SIGTERM, previous)
 
 
-def lock_slot(slot: BinaryIO, canceled: Event) -> None:
-    while not canceled.is_set():
-        try:
-            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
-        except BlockingIOError:
-            canceled.wait(0.05)
-    msg = "Runner submission canceled"
-    raise InterruptedError(msg)
+class RunnerSlot(NamedTuple):
+    index: int
+    count: int
+    lock_fd: int
+
+
+def try_lock(handle: BinaryIO) -> bool:
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def try_runner_slot(lock_dir: Path, held: ExitStack) -> RunnerSlot | None:
+    with (lock_dir / "queue.lock").open("rb") as queue:
+        if not try_lock(queue):
+            return None
+        count = int((lock_dir / "slots").read_text())
+        if count < 1:
+            msg = "Runner must have at least one existing slot"
+            raise ValueError(msg)
+        for index in range(count):
+            handle = held.enter_context((lock_dir / f"slot-{index}.lock").open("rb"))
+            if try_lock(handle):
+                return RunnerSlot(index, count, handle.fileno())
+            handle.close()
+    return None
 
 
 @contextmanager
-def lock_runner(lock_dir: Path, canceled: Event) -> Iterator[None]:
-    with ExitStack() as slots:
-        first_slot = slots.enter_context((lock_dir / "slot-0.lock").open("rb"))
-        lock_slot(first_slot, canceled)
-        with (lock_dir / "queue.lock").open("rb") as queue:
-            lock_slot(queue, canceled)
-            count = int((lock_dir / "slots").read_text())
-            if count < 1:
-                msg = "Runner must have at least one existing slot"
-                raise ValueError(msg)
-        for index in range(1, count):
-            slot = slots.enter_context((lock_dir / f"slot-{index}.lock").open("rb"))
-            lock_slot(slot, canceled)
-        if any((lock_dir / f"custody-{index}").exists() for index in range(count)):
-            msg = "Existing runner custody must be resolved by its owner"
-            raise RuntimeError(msg)
-        yield
+def lock_runner(lock_dir: Path, canceled: Event) -> Iterator[RunnerSlot]:
+    while not canceled.is_set():
+        with ExitStack() as held:
+            slot = try_runner_slot(lock_dir, held)
+            if slot is not None:
+                if canceled.is_set():
+                    break
+                if (lock_dir / f"custody-{slot.index}").exists():
+                    msg = f"Existing runner custody for slot {slot.index} must be resolved by its owner"
+                    raise RuntimeError(msg)
+                yield slot
+                return
+        canceled.wait(0.05)
+    msg = "Runner submission canceled"
+    raise InterruptedError(msg)
 
 
 def receive_inputs(source: BinaryIO, root: Path, size: int) -> None:
@@ -208,9 +225,10 @@ def run_guest(lock_dir: Path, size: int, database_image: str, argv: list[str]) -
         root = Path(temporary)
         receive_inputs(sys.stdin.buffer, root, size)
         Thread(target=cancel_on_disconnect, daemon=True).start()
-        sys.stderr.write("Waiting for the heavy-run slots\n")
+        sys.stderr.write("Waiting for a heavy-run slot\n")
         sys.stderr.flush()
-        with lock_runner(lock_dir, canceled):
+        with lock_runner(lock_dir, canceled) as slot:
+            sys.stderr.write(f"Running on heavy-run slot {slot.index}\n")
             os.chdir(root)
             sys.path.insert(0, str(root))
             for key in tuple(os.environ):
@@ -223,7 +241,7 @@ def run_guest(lock_dir: Path, size: int, database_image: str, argv: list[str]) -
                 os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
                 status = 0
                 try:
-                    main(argv, cached_database=database_image, canceled=canceled)
+                    main(argv, cached_database=database_image, canceled=canceled, runner_slot=slot)
                 except InterruptedError:
                     status = CANCELED
                 except subprocess.CalledProcessError as error:
