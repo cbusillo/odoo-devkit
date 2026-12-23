@@ -255,9 +255,12 @@ class OdooSourcesTestCase(unittest.TestCase):
         interpreter.touch()
         venv_config = self.project / ".venv/pyvenv.cfg"
         venv_config.write_text("version_info = 3.13.2\n")
-        installed = {"Requests": "2.33.0", "markupsafe": "3.0.3"}
-        image_pins = dict.fromkeys(build_ide.IDE_PYTHON_PACKAGES, "1.0") | {"markupsafe": "2.0"}
-        installs: list[tuple[str, ...]] = []
+        installed = {"Requests": "2.33.0", "markupsafe": "3.0.3", "psycopg2": "2.9.13"}
+        image_pins = dict.fromkeys(set(build_ide.IDE_PYTHON_PACKAGES) - {"psycopg2-binary"}, "1.0") | {
+            "markupsafe": "2.0",
+            "psycopg2": "2.9.10",
+        }
+        installs: list[str] = []
         exports = {
             None: Path("addons/image_addon/__manifest__.py"),
             f"dependency=https://github.com/example/addons.git#{shared_commit}": Path("shared_addon/__manifest__.py"),
@@ -283,17 +286,27 @@ class OdooSourcesTestCase(unittest.TestCase):
             file.write_text("{}")
 
         def run_environment(project: Path, *command: str) -> str:
-            self.assertEqual(project, self.project)
-            self.assertEqual(command[command.index("--python") + 1], str(interpreter))
+            assert project == self.project
+            assert command[command.index("--python") + 1] == str(interpreter)
             if command[:3] == ("uv", "pip", "list"):
                 return json.dumps([{"name": name, "version": version} for name, version in installed.items()])
-            self.assertEqual(command[:3], ("uv", "pip", "install"))
-            constraint_index = command.index("--constraint") + 1
-            pins = dict(line.split("==", 1) for line in Path(command[constraint_index]).read_text().splitlines())
-            self.assertEqual(pins, image_pins | {name.lower(): version for name, version in installed.items()})
-            requested = command[constraint_index + 1 :]
-            installs.append(requested)
-            installed.update({name: pins[name] for name in requested})
+            if command[:3] == ("uv", "pip", "compile"):
+                constraints = Path(command[command.index("--constraint") + 1]).read_text().splitlines()
+                assert set(constraints) == {f"{name.lower()}=={version}" for name, version in installed.items()}
+                resolution = Path(command[command.index("--output-file") + 1])
+                assert set(resolution.read_text().splitlines()) == (
+                    {f"{name}=={version}" for name, version in image_pins.items()} | {"psycopg2-binary==2.9.10"}
+                )
+                missing = Path(command[-1]).read_text().splitlines()
+                assert set(missing) == set(build_ide.IDE_PYTHON_PACKAGES) - {"requests", "psycopg2-binary"}
+                resolution.write_text("".join(f"{name}=={image_pins[name]}\n" for name in missing))
+                return ""
+            assert command[:3] == ("uv", "pip", "install")
+            resolution = Path(command[command.index("--requirement") + 1]).read_text()
+            installs.append(resolution)
+            for line in resolution.splitlines():
+                name, _, version = line.partition("==")
+                installed[name] = version
             return ""
 
         metadata = subprocess.CompletedProcess(
@@ -314,7 +327,7 @@ class OdooSourcesTestCase(unittest.TestCase):
             mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
             mock.patch.object(build_ide, "_docker", return_value=metadata) as inspect,
             mock.patch("odoo_devkit.image_addons._docker", side_effect=build) as export,
-            mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment),
+            mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment) as run,
             contextlib.redirect_stdout(io.StringIO()) as output,
             contextlib.redirect_stderr(io.StringIO()) as diagnostics,
         ):
@@ -323,10 +336,12 @@ class OdooSourcesTestCase(unittest.TestCase):
             module = ElementTree.parse(result["module_path"])
             self.assertEqual(result["odoo_commit"], self.commit)
             inspect.assert_called_once_with("buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}")
-            self.assertEqual(export.call_count, len(exports) + 1)
-            self.assertIn("Keeping tenant requests==2.33.0", diagnostics.getvalue())
-            self.assertEqual(set(installed), {"Requests", "markupsafe"} | (set(build_ide.IDE_PYTHON_PACKAGES) - {"requests"}))
-            self.assertEqual(venv_config.read_text(), "version_info = 3.13.2\n")
+            assert export.call_count == len(exports) + 1
+            assert "Keeping installed requests==2.33.0" in diagnostics.getvalue()
+            assert set(installed) == (
+                {"Requests", "markupsafe", "psycopg2"} | (set(build_ide.IDE_PYTHON_PACKAGES) - {"requests", "psycopg2-binary"})
+            )
+            assert venv_config.read_text() == "version_info = 3.13.2\n"
             self.assertEqual(tracked_settings.read_bytes(), before)
             self.assertEqual(
                 {file.name for path in result["pinned_roots"] for file in Path(path).iterdir()},
@@ -341,8 +356,15 @@ class OdooSourcesTestCase(unittest.TestCase):
             output.seek(0)
             arguments.handler(arguments)
             self.assertFalse(json.loads(output.getvalue())["changed"])
-            self.assertEqual(export.call_count, len(exports) + 1)
-            self.assertEqual(len(installs), 1)
+            assert export.call_count == len(exports) + 1
+            assert len(installs) == 1
+            (self.project / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
+            run_environment_calls = run.call_count
+            output.truncate(0)
+            output.seek(0)
+            arguments.handler(arguments)
+            assert not json.loads(output.getvalue())["changed"]
+            assert run.call_count == run_environment_calls
             manager = required_element(module, "./component")
             manager.remove(manager.findall("content")[-1])
             module.write(result["module_path"])
