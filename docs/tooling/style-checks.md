@@ -32,8 +32,7 @@ takes precedence. Use normal configuration discovery, since passing a file with
 [Ruff's version inference](https://docs.astral.sh/ruff/configuration/#inferring-the-python-version).
 
 [`.idea/inspectionProfiles/Project_Default.xml`](../../.idea/inspectionProfiles/Project_Default.xml)
-is the shared inspection asset. Keep it at that path as a regular
-tracked file: the native inspection helper does not accept tracked symlinks.
+is the shared PyCharm profile for Devkit and prepared tenant projects.
 The profile keeps the enabled OPW/CM checks and their options. The unused-CSS
 inspection remains disabled, as in both tenant profiles, following the amended
 [Director decision](https://github.com/cbusillo/odoo-devkit/issues/302#issuecomment-6609065384).
@@ -49,20 +48,13 @@ precede the consumer's 3.14 lint target. Tenant selection and pointer adoption
 remain on the owning issue. The canonical file remains in devkit rather than
 in each consumer: explicit-source `workspace prepare-ide` writes the pinned devkit's copy to
 the tenant's Git-ignored `.idea/inspectionProfiles/Project_Default.xml`, so it
-resolves from any worktree. Legacy local inspectors can point
-`qualityGate.inspection.profile` to that file. The catalog inspector supplies
-its own profile after build preparation. The SQL resolution check is off with its
-reason recorded in the profile: tenant SQL targets earlier and transitional
+resolves from any worktree. Agent-catalog's inspector supplies its own profile.
+The SQL resolution check is off with its reason recorded in the profile: tenant SQL targets earlier and transitional
 schemas that no single attached schema describes. Duplicated-code checks are off in a tenant's
 `Migrations` scope (`.idea/scopes/Migrations.xml`), because Odoo loads each
 versioned migration script as a standalone module.
-Native inspection continues through the catalog's `jetbrains-inspection` skill;
-see [Python inspection](python-inspection.md). Resolving quoted Odoo model/value
-types also requires the Odoo IDE plugin, the matching Odoo source roots and the
-correct interpreter. The
-[worker setup report](https://github.com/cbusillo/codex-skills/issues/3363)
-covers SDK/plugin setup and measured checker limits; its Pydantic/Click sample
-does not itself prove Odoo model resolution.
+See [Python inspection](python-inspection.md) for the repository's inspection
+command and preparation.
 
 A nonzero baseline is work to triage before making these commands required.
 Do not hide it with a blanket suppression, an ignored directory, or a
@@ -72,5 +64,4 @@ selected rule still applies there; `B018` remains enabled in other files.
 Other rule changes go through the owning issue's Director question path.
 The addon-test action runs declared Ruff lint and format commands before Odoo
 tests, as described in [addon CI](addon-ci.md). Both must pass for that CI job
-to pass. PyCharm remains the local pre-push gate; weekly project-wide inspection
-is separate from this adoption.
+to pass. Local Python inspection is separate from the addon-test action.

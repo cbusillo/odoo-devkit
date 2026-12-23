@@ -1,39 +1,23 @@
 # Linked-worktree Python inspection
 
-Run the command declared in `.github/github.json` under
-`qualityGate.inspection.prepare` from the exact checkout before opening it
-in PyCharm. It uses Python 3.13 and syncs the locked `inspection` dependency group.
-It also prepares ignored `.idea/modules.xml` and `.idea/odoo-devkit.iml` with
-the live-check image's Odoo sources, shared addons, and local runtime script
-root. The inspector selects the interpreter and supplies its own profile.
-The local packages give PyCharm the Python APIs used by the container scripts.
-The image build still selects its own runtime dependencies.
+From the checkout, run the command in
+[`qualityGate.inspection.command`](../../.github/github.json) with
+[agent-catalog's `inspect-python`](https://github.com/cbusillo/agent-catalog/blob/main/docs/python-inspection.md).
+Record the selected files and result. Exit 0 means clean, 1 means findings,
+and 2 means UNKNOWN. Resolve the reported cause before counting an UNKNOWN
+run as inspection evidence. If the change has no Python files, name one small
+tracked Python file with `inspect-python path/to/file.py` to verify the setup.
 
-The legacy native worker accepts the prepared interpreter with
-`--backend native` and takes dependency roots from explicit framework-root
-arguments. Use the roots reported by preparation when working with that
-worker. The catalog inspector is responsible for retaining the prepared
-project model in its private copy.
-The generated module does not exclude `tmp/`; keep scratch Python files out of
-whole-project evidence or select explicit files for a bounded assessment.
-
-For a preparation/open-only check, use the skill's `open-worktree` command.
-Preparation must leave tracked files and the Git index unchanged. Do not copy
-IDE files from another checkout, commit generated interpreter bindings, or
-repair the global SDK table by hand. Existing ignored IDE state is local;
-preparation owns the generated module files named above.
-
-A successful setup is not a clean inspection result. Require current GREEN or
-RED evidence covering the requested files and verified helper-owned project
-closure. Retrieve and triage every finding when RED; do not report UNKNOWN as
-clean. If SDK preparation is unavailable in the installed plugin, retain the
-helper's diagnostic and follow the skill's documented setup path rather than
-repeating an unchanged failed assessment.
+The inspector runs `qualityGate.inspection.prepare` in its private copy.
+Devkit preparation syncs the locked `inspection` group with Python 3.13 and
+attaches the live-check image's Odoo sources, shared addons, and local runtime
+scripts. The inspector supplies its own profile. For interactive PyCharm
+setup, run the same prepare command in the exact checkout.
 
 ## Tenant and shared addon checkouts
 
-Use the repository's declared `qualityGate.inspection.prepare` in a private
-copy of the checkout. Tenant preparation uses its image and manifest pins.
+Run the inspection command declared in the repository's settings. Tenant
+preparation uses its image and manifest pins.
 Shared Addons uses the same digest as its addon tests. The catalog selects the
 profile and keeps the prepared content roots. For a closed project with
 existing dependency checkouts, see the
@@ -50,7 +34,7 @@ select `odoo_devkit/manifest.py`, `docker/scripts/run_odoo_startup.py`, and
 `state` columns when the local IDE has no attached Odoo database schema.
 
 Record these findings individually when they appear in a current inspection;
-they may leave the raw verdict RED after actionable Python findings are fixed.
+they may still appear after actionable Python findings are fixed.
 This triage does not prove a live container or database healthy. New import or
 SQL findings still need investigation; this is not a baseline for all runtime
 script diagnostics. An UNKNOWN run supplies no current finding evidence.
@@ -62,8 +46,7 @@ For runtime triage, select `odoo_devkit/local_runtime.py`,
 `tests/test_odoo_data_workflows.py`, `docker/scripts/run_odoo_startup.py`, and
 `tests/test_odoo_startup.py`; include the README and workspace CLI guide when
 triaging their prose. Compare with an unchanged checkout of the current default
-branch, and retrieve the complete problem list. A compact assessment may omit
-individual findings even when its count covers the complete native run.
+branch, and retain the complete problem list.
 
 Keep each retained diagnostic visible in the issue's inspection receipt and
 record its location and reason. These cases are intentional:

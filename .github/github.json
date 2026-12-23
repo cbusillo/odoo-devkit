@@ -42,8 +42,7 @@
       "workspaceSurface": "uv run platform workspace sync --manifest <proof-workspace.toml>"
     },
     "inspection": {
-      "ide": "PyCharm",
-      "scopePreference": "changed_files",
+      "command": "inspect-python --changed",
       "prepare": "uv run --locked --python 3.13 --group inspection platform workspace prepare-ide"
     },
     "docsRequiredWhen": [
