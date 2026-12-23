@@ -65,7 +65,7 @@ ScalarValue = str | int | float | bool
 ScalarMap = dict[str, ScalarValue]
 DEFAULT_ARTIFACT_IMAGE_PLATFORMS = (DEFAULT_ODOO_PLATFORM,)
 ARTIFACT_SCAN_URL = (
-    "https://raw.githubusercontent.com/cbusillo/.github/ca56ebd69dceef640e8c4dd5f71302bee67134c2/actions/scan-image/scan.sh"
+    "https://raw.githubusercontent.com/cbusillo/.github/bb14169d40b4465608e3ad879209dc0fea748d98/actions/scan-image/scan.sh"
 )
 ARTIFACT_BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
 GIT_SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
@@ -1083,9 +1083,13 @@ def scan_artifact_candidate(
                 ],
             )
         except (OSError, RuntimeCommandError) as error:
-            raise RuntimeCommandError(
-                "Image scan could not run. The shared scanner could not be downloaded. This is not a vulnerability finding."
-            ) from error
+            message = (
+                "Image scan could not run. The shared scanner could not be downloaded. "
+                "This is not a vulnerability finding. Rerun the build."
+            )
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(f"::error::{message}")
+            raise RuntimeCommandError(message) from error
         run_command(
             runtime_repo_path=working_directory,
             command=["bash", str(scanner), "--download-databases"],

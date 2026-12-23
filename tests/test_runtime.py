@@ -1766,6 +1766,17 @@ exec "$FIXTURE_UV" "$@"
                     )
             execute.assert_not_called()
 
+    def test_scanner_download_failure_appears_in_the_actions_check(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}),
+            mock.patch("odoo_devkit.local_runtime.run_command", side_effect=OSError("download failed")),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            self.assertRaises(local_runtime.RuntimeCommandError),
+        ):
+            local_runtime.scan_artifact_candidate(image_reference="registry.example/image", base_reference="registry.example/base")
+        self.assertTrue(output.getvalue().startswith("::error::"))
+        self.assertIn("not a vulnerability finding", output.getvalue())
+
     def test_native_runtime_publish_builds_release_context_and_emits_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             temp_root = Path(temporary_directory)
