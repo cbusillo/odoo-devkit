@@ -287,6 +287,7 @@ class OdooSourcesTestCase(unittest.TestCase):
             mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
             mock.patch.object(build_ide, "_docker", return_value=metadata) as inspect,
             mock.patch("odoo_devkit.image_addons._docker", side_effect=build) as export,
+            mock.patch.object(build_ide, "_prepare_image_environment"),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             arguments.handler(arguments)
@@ -316,6 +317,67 @@ class OdooSourcesTestCase(unittest.TestCase):
             self.git(self.project, "add", "--force", result["module_path"])
             with self.assertRaisesRegex(SystemExit, "Refusing to write.*tracked"):
                 arguments.handler(arguments)
+
+    def test_tenant_preparation_adds_only_missing_packages_to_the_synced_environment(self) -> None:
+        image = f"ghcr.io/example/runtime@sha256:{'a' * 64}"
+        sources = build_ide.BuildSources(self.source, self.commit, "19.0", (self.source / "addons",), image)
+        metadata = self.root / "image-python"
+        metadata.mkdir()
+        interpreter = self.project / ".venv/bin/python"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.touch()
+        venv_config = self.project / ".venv/pyvenv.cfg"
+        venv_config.write_text("version_info = 3.13.2\n")
+        installed = {"Requests": "2.33.0", "markupsafe": "3.0.3", "psycopg2": "2.9.13"}
+        image_pins = dict.fromkeys(set(build_ide.IDE_PYTHON_PACKAGES) - {"psycopg2-binary"}, "1.0") | {
+            "markupsafe": "2.0",
+            "psycopg2": "2.9.10",
+        }
+        installs: list[str] = []
+        (metadata / "pyvenv.cfg").write_text("version_info = 3.14.1\n")
+        (metadata / "constraints.txt").write_text("".join(f"{name}=={version}\n" for name, version in image_pins.items()))
+
+        def run_environment(project: Path, *command: str) -> str:
+            assert project == self.project
+            assert command[command.index("--python") + 1] == str(interpreter)
+            if command[:3] == ("uv", "pip", "list"):
+                return json.dumps([{"name": name, "version": version} for name, version in installed.items()])
+            if command[:3] == ("uv", "pip", "compile"):
+                constraints = Path(command[command.index("--constraint") + 1]).read_text().splitlines()
+                assert set(constraints) == {f"{name.lower()}=={version}" for name, version in installed.items()}
+                resolution = Path(command[command.index("--output-file") + 1])
+                assert set(resolution.read_text().splitlines()) == (
+                    {f"{name}=={version}" for name, version in image_pins.items()} | {"psycopg2-binary==2.9.10"}
+                )
+                missing = Path(command[-1]).read_text().splitlines()
+                assert set(missing) == set(build_ide.IDE_PYTHON_PACKAGES) - {"requests", "psycopg2-binary"}
+                resolution.write_text("".join(f"{name}=={image_pins[name]}\n" for name in missing))
+                return ""
+            assert command[:3] == ("uv", "pip", "install")
+            resolution = Path(command[command.index("--requirement") + 1]).read_text()
+            installs.append(resolution)
+            for line in resolution.splitlines():
+                name, _, version = line.partition("==")
+                installed[name] = version
+            return ""
+
+        manifest = load_workspace_manifest(self.manifest_path)
+        with (
+            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
+            mock.patch.object(build_ide, "_tenant_build_sources", return_value=(sources, None)),
+            mock.patch.object(build_ide, "export_ide_sources", return_value=metadata),
+            mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment) as run,
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
+            build_ide.prepare_build_ide(self.project, manifest)
+            assert "Keeping installed requests==2.33.0" in diagnostics.getvalue()
+            assert venv_config.read_text() == "version_info = 3.13.2\n"
+            assert not build_ide.prepare_build_ide(self.project, manifest)["changed"]
+            assert len(installs) == 1
+            (self.project / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
+            run.reset_mock()
+            build_ide.prepare_build_ide(self.project, manifest)
+            run.assert_not_called()
 
     def test_shared_addons_preparation_reads_the_addon_test_image(self) -> None:
         self.manifest_path.unlink()
