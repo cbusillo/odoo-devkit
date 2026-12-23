@@ -65,7 +65,7 @@ ScalarValue = str | int | float | bool
 ScalarMap = dict[str, ScalarValue]
 DEFAULT_ARTIFACT_IMAGE_PLATFORMS = (DEFAULT_ODOO_PLATFORM,)
 ARTIFACT_SCAN_URL = (
-    "https://raw.githubusercontent.com/cbusillo/.github/dc05e01af0300ece123ffe4f25d635eae48863df/actions/scan-image/scan.sh"
+    "https://raw.githubusercontent.com/cbusillo/.github/4077ee8872296cb3261716ec74a6a6d7dfba2017/actions/scan-image/scan.sh"
 )
 ARTIFACT_SCAN_CACHE_TAG_PREFIX = "devkit-trivy-database-cache"
 ARTIFACT_BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
