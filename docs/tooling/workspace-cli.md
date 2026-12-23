@@ -864,13 +864,20 @@ Notes
   and verifies their OCI index/platform source/revision annotations
   (or config labels on unannotated legacy bases); dry-runs the exact exported
   support and tenant requirements against each selected base-runtime platform's
-  installed package constraints; then builds and pushes the requested artifact
-  tag. Base-package overlap fails before Buildx starts instead of surfacing only
-  inside the artifact image build.
-- After the push succeeds, publish reads the immutable artifact index digest
-  from Buildx metadata, extracts each target platform's dependency sidecar from
-  that digest, verifies the sidecars against the staged lock hashes and source
-  commits, and writes Launchplane artifact-manifest schema v2. The manifest
+  installed package constraints. Base-package overlap fails before Buildx starts.
+- Publish uses a disposable Buildx container builder so it can push the final
+  image by digest. The default Docker driver requires a tag on push. The
+  Linux publisher uses a file-backed Docker registry login for the scanner.
+  The shared scanner checks every runnable platform on the built
+  digest. A fixable HIGH or CRITICAL finding blocks the tag and manifest.
+  Unfixed findings at those severities appear in the build summary. The scan
+  tries both upstream database registries, then retries once. If neither
+  registry supplies the database, the publisher fails and tells you to rerun
+  the build. An invalid report also fails publication.
+- Publish extracts each target platform's dependency sidecar from the scanned
+  digest and verifies the sidecars against the staged lock hashes and source
+  commits. It assigns the requested tag to that same digest and writes
+  Launchplane artifact-manifest schema v2. The manifest
   includes base-image/build-tool provenance, both uv locks, per-platform exact
   Python package inventories, and external compatibility descriptors.
 - The artifact path uses `docker/artifact.Dockerfile`; local Compose continues

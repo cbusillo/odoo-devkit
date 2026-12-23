@@ -78,6 +78,16 @@ class RuntimeCommandTests(unittest.TestCase):
         )
         self.read_base_python_catalogs = catalog_patch.start()
         self.addCleanup(catalog_patch.stop)
+        run_best_effort = local_runtime.run_command_best_effort
+
+        def fake_builder_cleanup(*, runtime_repo_path: Path, command: list[str]) -> int:
+            if command[:3] == ["docker", "buildx", "rm"]:
+                return 0
+            return run_best_effort(runtime_repo_path=runtime_repo_path, command=command)
+
+        builder_cleanup_patch = mock.patch("odoo_devkit.local_runtime.run_command_best_effort", side_effect=fake_builder_cleanup)
+        builder_cleanup_patch.start()
+        self.addCleanup(builder_cleanup_patch.stop)
 
     def tearDown(self) -> None:
         self.load_environment_patch.stop()
@@ -93,7 +103,7 @@ class RuntimeCommandTests(unittest.TestCase):
         if "--metadata-file" in command:
             self._write_buildx_metadata_for_command(command)
             return
-        if "--output" in command:
+        if command[:3] == ["docker", "buildx", "build"] and "--output" in command:
             self._write_dependency_evidence_for_command(command)
 
     @staticmethod
@@ -1756,6 +1766,17 @@ exec "$FIXTURE_UV" "$@"
                     )
             execute.assert_not_called()
 
+    def test_scanner_download_failure_appears_in_the_actions_check(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}),
+            mock.patch("odoo_devkit.local_runtime.run_command", side_effect=OSError("download failed")),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            self.assertRaises(local_runtime.RuntimeCommandError),
+        ):
+            local_runtime.scan_artifact_candidate(image_reference="registry.example/image", base_reference="registry.example/base")
+        self.assertTrue(output.getvalue().startswith("::error::"))
+        self.assertIn("not a vulnerability finding", output.getvalue())
+
     def test_native_runtime_publish_builds_release_context_and_emits_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             temp_root = Path(temporary_directory)
@@ -1795,26 +1816,41 @@ exec "$FIXTURE_UV" "$@"
             self._configure_publish_runtime_payload(instance="local")
 
             captured_build_contexts: list[Path] = []
+            scanned_images: list[str] = []
+            tagged_images: list[str] = []
+            scanner_blocks = False
 
             def fake_run_command(
                 *,
                 runtime_repo_path: Path,
                 command: list[str],
-                environment_overrides: object | None = None,
+                environment_overrides: dict[str, str] | None = None,
                 allowed_return_codes: object | None = None,
             ) -> None:
-                _ = environment_overrides, allowed_return_codes
+                _ = allowed_return_codes
+                if command[0] == "bash":
+                    assert environment_overrides is not None
+                    scanned_images.append(environment_overrides["SCAN_IMAGE"])
+                    if scanner_blocks:
+                        raise local_runtime.RuntimeCommandError("Scan refused publication")
+                if command[:4] == ["docker", "buildx", "imagetools", "create"]:
+                    tagged_images.append(command[-1])
+                    self.assertEqual(scanned_images[-1], command[-1])
+                    self.assertFalse(output_file.exists())
                 if command[:3] == ["docker", "buildx", "build"]:
                     self._write_artifact_build_outputs_for_command(command)
-                if "--metadata-file" in command:
+                if command[:3] == ["docker", "buildx", "build"] and "--metadata-file" in command:
                     captured_build_contexts.append(runtime_repo_path)
                     self.assertIn("--platform", command)
                     self.assertIn(",".join(local_runtime.DEFAULT_ARTIFACT_IMAGE_PLATFORMS), command)
-                    self.assertIn("--metadata-file", command)
-                    self.assertIn("--push", command)
+                    output = dict(option.split("=", 1) for option in command[command.index("--output") + 1].split(","))
+                    self.assertEqual(output["name"], "ghcr.io/example/opw-runtime")
+                    self.assertEqual(output["push-by-digest"], "true")
                     self.assertTrue((runtime_repo_path / "addons" / "opw_custom" / "__manifest__.py").exists())
                     self.assertTrue((runtime_repo_path / "addons" / "shared" / "shared_module" / "__manifest__.py").exists())
                     self.assertFalse((runtime_repo_path / "addons" / "shared" / "tenant_shadow.txt").exists())
+                    if scanner_blocks:
+                        return
                     with built_image(runtime_repo_path / "docker/artifact.Dockerfile") as tag:
                         config = json.loads(subprocess.check_output(["docker", "image", "inspect", tag]))[0]["Config"]
                         actual = dict(item.split("=", 1) for item in config["Env"])
@@ -1822,12 +1858,28 @@ exec "$FIXTURE_UV" "$@"
 
             output_file = temp_root / "artifact.json"
             with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"):
-                with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"):
+                with (
+                    mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"),
+                    mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value=self.artifact_image_digest),
+                ):
                     with mock.patch("odoo_devkit.local_runtime.run_command", side_effect=fake_run_command):
                         with mock.patch(
                             "odoo_devkit.local_runtime.resolve_base_image_provenance",
                             side_effect=self._resolve_base_image_provenance_fixture,
                         ) as resolve_provenance_mock:
+                            scanner_blocks = True
+                            with self.assertRaisesRegex(ValueError, "Scan refused publication"):
+                                run_native_runtime_publish(
+                                    manifest=manifest,
+                                    image_repository="ghcr.io/example/opw-runtime",
+                                    image_tag="opw-20260416-abcdef",
+                                    output_file=output_file,
+                                    no_cache=True,
+                                )
+                            self.assertFalse(tagged_images)
+                            self.assertFalse(output_file.exists())
+                            scanner_blocks = False
+                            resolve_provenance_mock.reset_mock()
                             payload = run_native_runtime_publish(
                                 manifest=manifest,
                                 image_repository="ghcr.io/example/opw-runtime",
@@ -1845,6 +1897,8 @@ exec "$FIXTURE_UV" "$@"
                             assert isinstance(image_payload, dict)
 
             self.assertTrue(captured_build_contexts)
+            self.assertEqual(len(scanned_images), 2)
+            self.assertEqual(tagged_images, [f"{image_payload['repository']}@{image_payload['digest']}"])
             self.assertEqual(
                 [call.kwargs["role"] for call in resolve_provenance_mock.call_args_list],
                 ["runtime", "devtools"],
@@ -1923,7 +1977,7 @@ sources = [
                 _ = runtime_repo_path, environment_overrides, allowed_return_codes
                 if command[:3] == ["docker", "buildx", "build"]:
                     self._write_artifact_build_outputs_for_command(command)
-                if "--metadata-file" in command:
+                if command[:3] == ["docker", "buildx", "build"] and "--metadata-file" in command:
                     captured_build_args.extend(command)
 
             resolved_ref = "411f6b8e85cac72dc7aa2e2dc5540001043c327d"
@@ -1933,7 +1987,10 @@ sources = [
                 side_effect=self.explicit_payload_loader,
             ):
                 with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"):
-                    with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"):
+                    with (
+                        mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"),
+                        mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value=self.artifact_image_digest),
+                    ):
                         with mock.patch("odoo_devkit.local_runtime.run_command", side_effect=fake_run_command):
                             with mock.patch(
                                 "odoo_devkit.local_runtime.resolve_source_repository_ref_to_git_sha",
@@ -2143,7 +2200,7 @@ sources = [
                 _ = runtime_repo_path, environment_overrides, allowed_return_codes
                 if command[:3] == ["docker", "buildx", "build"]:
                     self._write_artifact_build_outputs_for_command(command)
-                if "--metadata-file" in command:
+                if command[:3] == ["docker", "buildx", "build"] and "--metadata-file" in command:
                     captured_build_args.extend(command)
 
             resolved_ref = "411f6b8e85cac72dc7aa2e2dc5540001043c327d"
@@ -2152,7 +2209,10 @@ sources = [
                 side_effect=self.explicit_payload_loader,
             ):
                 with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"):
-                    with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"):
+                    with (
+                        mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"),
+                        mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value=self.artifact_image_digest),
+                    ):
                         with mock.patch("odoo_devkit.local_runtime.run_command", side_effect=fake_run_command):
                             with mock.patch(
                                 "odoo_devkit.local_runtime.resolve_source_repository_ref_to_git_sha",
@@ -2606,7 +2666,7 @@ runtime_env = { ODOO_VERSION = "18.0", ODOO_BASE_RUNTIME_IMAGE = "ghcr.io/exampl
                 captured_commands.append(command)
                 if command[:3] == ["docker", "buildx", "build"]:
                     self._write_artifact_build_outputs_for_command(command)
-                if "--metadata-file" in command:
+                if command[:3] == ["docker", "buildx", "build"] and "--metadata-file" in command:
                     captured_build_args.extend(command)
 
             exact_ref = "cbusillo/disable_odoo_online@411f6b8e85cac72dc7aa2e2dc5540001043c327d"
@@ -2615,7 +2675,10 @@ runtime_env = { ODOO_VERSION = "18.0", ODOO_BASE_RUNTIME_IMAGE = "ghcr.io/exampl
                 side_effect=self.explicit_payload_loader,
             ):
                 with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"):
-                    with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"):
+                    with (
+                        mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"),
+                        mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value=self.artifact_image_digest),
+                    ):
                         with mock.patch("odoo_devkit.local_runtime.run_command", side_effect=fake_run_command):
                             with mock.patch(
                                 "odoo_devkit.local_runtime.resolve_base_image_provenance",
@@ -2889,6 +2952,7 @@ base_devtools_image = "ghcr.io/example/manifest:19.0-devtools"
                     mock.patch("odoo_devkit.runtime.__file__", str(runtime / "odoo_devkit/runtime.py")),
                     mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"),
                     mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"),
+                    mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value=self.artifact_image_digest),
                     mock.patch(
                         "odoo_devkit.local_runtime.resolve_base_image_provenance",
                         side_effect=self._resolve_base_image_provenance_fixture,
@@ -3014,7 +3078,7 @@ sources = [
                 _ = runtime_repo_path, environment_overrides, allowed_return_codes
                 if command[:3] == ["docker", "buildx", "build"]:
                     self._write_artifact_build_outputs_for_command(command)
-                if "--metadata-file" in command:
+                if command[:3] == ["docker", "buildx", "build"] and "--metadata-file" in command:
                     captured_build_args.extend(command)
 
             explicit_payload = {
@@ -3035,7 +3099,10 @@ sources = [
                 {local_runtime.RUNTIME_ENVIRONMENT_PAYLOAD_ENV_VAR: json.dumps(explicit_payload)},
             ):
                 with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_base_images"):
-                    with mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"):
+                    with (
+                        mock.patch("odoo_devkit.local_runtime.ensure_registry_auth_for_image_push"),
+                        mock.patch("odoo_devkit.local_runtime.resolve_image_digest", return_value=self.artifact_image_digest),
+                    ):
                         with mock.patch("odoo_devkit.local_runtime.run_command", side_effect=fake_run_command):
                             with mock.patch(
                                 "odoo_devkit.local_runtime.resolve_source_repository_ref_to_git_sha",

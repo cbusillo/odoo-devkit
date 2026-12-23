@@ -26,6 +26,27 @@
         "\"(?<depName>postgres):(?<currentValue>[^@\"\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Update the BuildKit image used for digest-only artifact publication.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^odoo_devkit\\/local_runtime\\.py$/"],
+      "matchStrings": [
+        "\"(?<depName>moby/buildkit):(?<currentValue>[^@\"\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Update the exact revision of the shared artifact scan entry point.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^odoo_devkit\\/local_runtime\\.py$/"],
+      "matchStrings": [
+        "https://raw\\.githubusercontent\\.com/cbusillo/\\.github/(?<currentDigest>[a-f0-9]{40})/actions/scan-image/scan\\.sh"
+      ],
+      "depNameTemplate": "cbusillo/.github",
+      "packageNameTemplate": "https://github.com/cbusillo/.github",
+      "currentValueTemplate": "main",
+      "datasourceTemplate": "git-refs"
     }
   ],
   "packageRules": [
