@@ -109,6 +109,12 @@ checkout, the runtime can reuse Devkit's repository address with its own commit.
 Devkit stops a Docker export's process group on timeout or Ctrl-C. Timeout
 errors include recent BuildKit progress when available.
 
+For a tenant with a Python project, run its `uv sync` first. Preparation adds
+missing Odoo inspection packages to the existing `.venv` using the image's
+Python package constraints and the tenant's interpreter. Installed tenant
+versions take precedence over conflicting image pins, and preparation reports
+those differences on stderr. The tenant lock file stays unchanged.
+
 Build preparation uses the external IDE cache and writes untracked project
 metadata in the inspected checkout, including on hosts with no IDE ignore rules. It keeps tracked files and the Git index
 unchanged, preserves settings on an already registered module, and fails on

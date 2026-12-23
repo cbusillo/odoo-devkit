@@ -5,6 +5,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
@@ -58,8 +60,9 @@ def prepare_build_ide(
         sources = _docker_build_sources(project, cache)
     else:
         raise ValueError("No workspace.toml or supported Odoo build inputs in this checkout")
-    if (image := sources.image) and not (project / "pyproject.toml").is_file():
-        _prepare_image_environment(project, cache, image, sources.platform)
+    has_pyproject = (project / "pyproject.toml").is_file()
+    if (image := sources.image) and (manifest is not None or not has_pyproject):
+        _prepare_image_environment(project, cache, image, sources.platform, tenant_project=has_pyproject)
     return attach_build_sources(
         project,
         sources.path,
@@ -166,7 +169,7 @@ def _image_build_sources(
     return BuildSources(export / "core", revision, image_series, (export / "addons",), image, platform)
 
 
-def _prepare_image_environment(project: Path, cache: Path, image: str, platform: str) -> None:
+def _prepare_image_environment(project: Path, cache: Path, image: str, platform: str, *, tenant_project: bool) -> None:
     metadata = export_ide_sources(
         cache / f"python-{image.rsplit(':', 1)[1]}-{platform.replace('/', '-')}",
         f"FROM {image} AS base\nFROM scratch\nCOPY --from=base /venv/pyvenv.cfg /pyvenv.cfg\n"
@@ -174,15 +177,19 @@ def _prepare_image_environment(project: Path, cache: Path, image: str, platform:
         lambda root: (root / "pyvenv.cfg").is_file() and (root / "constraints.txt").is_file(),
         build_options=("--platform", platform),
     )
+    constraints = metadata / "constraints.txt"
+    catalog = parse_base_python_catalog(constraints.read_text(encoding="utf-8"), image=image, platform=platform)
+    environment = project / ".venv"
+    if environment.is_symlink():
+        raise ValueError(f"Refusing to prepare a symlinked virtual environment: {environment}")
+    if tenant_project:
+        _prepare_tenant_environment(project, environment, catalog.requirements)
+        return
+
     config = (metadata / "pyvenv.cfg").read_text(encoding="utf-8")
     version = re.search(r"(?m)^version_info = ([0-9]+\.[0-9]+\.[0-9]+)$", config)
     if version is None:
         raise ValueError(f"Image does not declare a Python version: {image}")
-    constraints = metadata / "constraints.txt"
-    parse_base_python_catalog(constraints.read_text(encoding="utf-8"), image=image, platform=platform)
-    environment = project / ".venv"
-    if environment.is_symlink():
-        raise ValueError(f"Refusing to prepare a symlinked virtual environment: {environment}")
     if not environment.exists():
         _run_environment_command(project, "uv", "venv", "--no-project", "--no-config", "--python", version[1], str(environment))
     interpreter = environment / "bin/python"
@@ -191,6 +198,32 @@ def _prepare_image_environment(project: Path, cache: Path, image: str, platform:
         raise ValueError(
             f"Expected Python {version[1]} in {environment}, found {actual}; move the old .venv aside and rerun preparation"
         )
+    _install_ide_packages(project, interpreter, constraints, IDE_PYTHON_PACKAGES)
+
+
+def _prepare_tenant_environment(project: Path, environment: Path, image_requirements: tuple[str, ...]) -> None:
+    interpreter = environment / "bin/python"
+    if not interpreter.is_file() or not (environment / "pyvenv.cfg").is_file():
+        raise ValueError(f"Run uv sync before preparing the tenant virtual environment: {environment}")
+    packages = json.loads(
+        _run_environment_command(project, "uv", "pip", "list", "--no-config", "--python", str(interpreter), "--format", "json")
+    )
+    installed = {re.sub(r"[-_.]+", "-", package["name"]).lower(): package["version"] for package in packages}
+    constraints = dict(requirement.split("==", 1) for requirement in image_requirements)
+    for name, image_version in constraints.items():
+        if name in installed and installed[name] != image_version:
+            print(f"Keeping tenant {name}=={installed[name]} (Odoo image uses {image_version})", file=sys.stderr)
+    missing = tuple(name for name in IDE_PYTHON_PACKAGES if name not in installed)
+    if not missing:
+        return
+    constraints.update(installed)
+    with tempfile.TemporaryDirectory(prefix="odoo-ide-python-") as temporary:
+        constraint_file = Path(temporary) / "constraints.txt"
+        constraint_file.write_text("".join(f"{name}=={version}\n" for name, version in constraints.items()), encoding="utf-8")
+        _install_ide_packages(project, interpreter, constraint_file, missing)
+
+
+def _install_ide_packages(project: Path, interpreter: Path, constraints: Path, packages: tuple[str, ...]) -> None:
     _run_environment_command(
         project,
         "uv",
@@ -201,7 +234,7 @@ def _prepare_image_environment(project: Path, cache: Path, image: str, platform:
         str(interpreter),
         "--constraint",
         str(constraints),
-        *IDE_PYTHON_PACKAGES,
+        *packages,
     )
 
 

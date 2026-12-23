@@ -250,6 +250,14 @@ class OdooSourcesTestCase(unittest.TestCase):
         (self.project / ".gitignore").unlink()
         self.git(self.project, "add", "--force", str(tracked_settings))
         before = tracked_settings.read_bytes()
+        interpreter = self.project / ".venv/bin/python"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.touch()
+        venv_config = self.project / ".venv/pyvenv.cfg"
+        venv_config.write_text("version_info = 3.13.2\n")
+        installed = {"Requests": "2.33.0", "markupsafe": "3.0.3"}
+        image_pins = dict.fromkeys(build_ide.IDE_PYTHON_PACKAGES, "1.0") | {"markupsafe": "2.0"}
+        installs: list[tuple[str, ...]] = []
         exports = {
             None: Path("addons/image_addon/__manifest__.py"),
             f"dependency=https://github.com/example/addons.git#{shared_commit}": Path("shared_addon/__manifest__.py"),
@@ -260,6 +268,11 @@ class OdooSourcesTestCase(unittest.TestCase):
             context = next((argument for argument in build_args if argument.startswith("dependency=")), None)
             export_root = Path(next(arg.split("dest=", 1)[1] for arg in build_args if arg.startswith("type=local,dest=")))
             dockerfile = Path(build_args[build_args.index("--file") + 1]).read_text()
+            if "/venv/pyvenv.cfg" in dockerfile:
+                export_root.mkdir()
+                (export_root / "pyvenv.cfg").write_text("version_info = 3.14.1\n")
+                (export_root / "constraints.txt").write_text("".join(f"{name}=={version}\n" for name, version in image_pins.items()))
+                return
             if context is None:
                 self.assertIn(f"FROM {image} AS base", dockerfile)
                 shutil.copytree(self.source, export_root / "core", ignore=shutil.ignore_patterns(".git"))
@@ -268,6 +281,20 @@ class OdooSourcesTestCase(unittest.TestCase):
             file = export_root / exports[context]
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("{}")
+
+        def run_environment(project: Path, *command: str) -> str:
+            self.assertEqual(project, self.project)
+            self.assertEqual(command[command.index("--python") + 1], str(interpreter))
+            if command[:3] == ("uv", "pip", "list"):
+                return json.dumps([{"name": name, "version": version} for name, version in installed.items()])
+            self.assertEqual(command[:3], ("uv", "pip", "install"))
+            constraint_index = command.index("--constraint") + 1
+            pins = dict(line.split("==", 1) for line in Path(command[constraint_index]).read_text().splitlines())
+            self.assertEqual(pins, image_pins | {name.lower(): version for name, version in installed.items()})
+            requested = command[constraint_index + 1 :]
+            installs.append(requested)
+            installed.update({name: pins[name] for name in requested})
+            return ""
 
         metadata = subprocess.CompletedProcess(
             [],
@@ -287,14 +314,19 @@ class OdooSourcesTestCase(unittest.TestCase):
             mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
             mock.patch.object(build_ide, "_docker", return_value=metadata) as inspect,
             mock.patch("odoo_devkit.image_addons._docker", side_effect=build) as export,
+            mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment),
             contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
         ):
             arguments.handler(arguments)
             result = json.loads(output.getvalue())
             module = ElementTree.parse(result["module_path"])
             self.assertEqual(result["odoo_commit"], self.commit)
             inspect.assert_called_once_with("buildx", "imagetools", "inspect", image, "--format", "{{json .Manifest}}")
-            self.assertEqual(export.call_count, len(exports))
+            self.assertEqual(export.call_count, len(exports) + 1)
+            self.assertIn("Keeping tenant requests==2.33.0", diagnostics.getvalue())
+            self.assertEqual(set(installed), {"Requests", "markupsafe"} | (set(build_ide.IDE_PYTHON_PACKAGES) - {"requests"}))
+            self.assertEqual(venv_config.read_text(), "version_info = 3.13.2\n")
             self.assertEqual(tracked_settings.read_bytes(), before)
             self.assertEqual(
                 {file.name for path in result["pinned_roots"] for file in Path(path).iterdir()},
@@ -309,7 +341,8 @@ class OdooSourcesTestCase(unittest.TestCase):
             output.seek(0)
             arguments.handler(arguments)
             self.assertFalse(json.loads(output.getvalue())["changed"])
-            self.assertEqual(export.call_count, len(exports))
+            self.assertEqual(export.call_count, len(exports) + 1)
+            self.assertEqual(len(installs), 1)
             manager = required_element(module, "./component")
             manager.remove(manager.findall("content")[-1])
             module.write(result["module_path"])
