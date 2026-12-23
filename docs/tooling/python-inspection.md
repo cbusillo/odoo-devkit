@@ -2,7 +2,7 @@
 
 From the checkout, run the command in
 [`qualityGate.inspection.command`](../../.github/github.json) with
-[agent-catalog's `inspect-python`](https://github.com/cbusillo/agent-catalog).
+[agent-catalog's `inspect-python`](https://github.com/cbusillo/agent-catalog/blob/main/docs/python-inspection.md).
 Record the selected files and result. Exit 0 means clean, 1 means findings,
 and 2 means UNKNOWN. Resolve the reported cause before counting an UNKNOWN
 run as inspection evidence. If the change has no Python files, name one small
@@ -16,7 +16,8 @@ setup, run the same prepare command in the exact checkout.
 
 ## Tenant and shared addon checkouts
 
-Run the inspection command declared in the repository's settings. Tenant preparation uses its image and manifest pins.
+Run the inspection command declared in the repository's settings. Tenant
+preparation uses its image and manifest pins.
 Shared Addons uses the same digest as its addon tests. The catalog selects the
 profile and keeps the prepared content roots. For a closed project with
 existing dependency checkouts, see the

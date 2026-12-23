@@ -132,7 +132,7 @@ uv run platform workspace prepare-ide --manifest /path/to/tenant/workspace.toml 
 The explicit route checks each source checkout's expected commit, layout and
 clean Git state. It attaches only the supplied roots and any configured Compose
 addon sources, and writes the shared Devkit profile to the ignored
-`.idea/inspectionProfiles/Project_Default.xml` for legacy inspection callers.
+`.idea/inspectionProfiles/Project_Default.xml` for the tenant’s PyCharm project.
 It requires generated IDE files to be Git-ignored. Keep these source paths
 outside tracked tenant files. This implements the plugin author's
 [content-root setup](https://github.com/odoo-ide/pycharm-odoo/wiki/Structure-Odoo-Projects).
@@ -166,9 +166,9 @@ generated cockpit and run configurations.
 
 ### Shared repositories
 
-From the root of odoo-devkit, odoo-docker, or odoo-shared-addons, run
-`qualityGate.inspection.prepare` in `.github/github.json`. These checkouts
-use their own build inputs. Devkit and Docker also sync the locked
+Follow [Python inspection](python-inspection.md) for an inspection run.
+For interactive PyCharm setup, run `qualityGate.inspection.prepare` in
+`.github/github.json` from the exact checkout. Each repo uses its own build inputs. Devkit and Docker also sync the locked
 `inspection` dependency group for runtime scripts and test fixtures.
 Shared Addons reads its CI image from `qualityGate.test.addonImage` and uses
 the checkout itself for its addon roots. For image-backed checkouts without
@@ -188,8 +188,8 @@ command resolves it to a commit before exporting, as the image workflow does.
 Docker Buildx exports core and addon source files into the external
 `${XDG_CACHE_HOME:-$HOME/.cache}/odoo-devkit/ide` cache. The command attaches
 them as content roots, adds Devkit's local runtime scripts to Python's source
-roots and prints the resolved Odoo commit. The source export lives outside the virtual environment. Run preparation before opening the exact project and
-apply the inspector's own profile when launching it.
+roots and prints the resolved Odoo commit. The source export lives outside the
+virtual environment.
 
 ### Addons from a Compose image build
 

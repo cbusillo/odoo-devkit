@@ -48,8 +48,8 @@ precede the consumer's 3.14 lint target. Tenant selection and pointer adoption
 remain on the owning issue. The canonical file remains in devkit rather than
 in each consumer: explicit-source `workspace prepare-ide` writes the pinned devkit's copy to
 the tenant's Git-ignored `.idea/inspectionProfiles/Project_Default.xml`, so it
-resolves from any worktree. Agent-catalog's inspector supplies its own profile. The SQL resolution check is off with its
-reason recorded in the profile: tenant SQL targets earlier and transitional
+resolves from any worktree. Agent-catalog's inspector supplies its own profile.
+The SQL resolution check is off with its reason recorded in the profile: tenant SQL targets earlier and transitional
 schemas that no single attached schema describes. Duplicated-code checks are off in a tenant's
 `Migrations` scope (`.idea/scopes/Migrations.xml`), because Odoo loads each
 versioned migration script as a standalone module.
