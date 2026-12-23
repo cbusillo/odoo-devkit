@@ -65,9 +65,8 @@ ScalarValue = str | int | float | bool
 ScalarMap = dict[str, ScalarValue]
 DEFAULT_ARTIFACT_IMAGE_PLATFORMS = (DEFAULT_ODOO_PLATFORM,)
 ARTIFACT_SCAN_URL = (
-    "https://raw.githubusercontent.com/cbusillo/.github/4077ee8872296cb3261716ec74a6a6d7dfba2017/actions/scan-image/scan.sh"
+    "https://raw.githubusercontent.com/cbusillo/.github/e2ba3e1ceffca6490e26c5b127fde166e090c693/actions/scan-image/scan.sh"
 )
-ARTIFACT_SCAN_CACHE_TAG_PREFIX = "devkit-trivy-database-cache"
 ARTIFACT_BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
 GIT_SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
 DEPENDENCY_SOURCE_REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -667,8 +666,6 @@ def publish_runtime_artifact(
             raise RuntimeCommandError("Artifact publish requires a valid registry image repository.")
         if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", normalized_image_tag) is None:
             raise RuntimeCommandError("Artifact publish requires a valid image tag.")
-        if normalized_image_tag.startswith(f"{ARTIFACT_SCAN_CACHE_TAG_PREFIX}-"):
-            raise RuntimeCommandError(f"Artifact publish reserves {ARTIFACT_SCAN_CACHE_TAG_PREFIX} for the scan database.")
     normalized_platforms = tuple(platform.strip() for platform in platforms if platform.strip())
     if not normalized_platforms:
         raise RuntimeCommandError("Artifact publish requires at least one target platform.")
@@ -911,7 +908,6 @@ def publish_runtime_artifact(
             artifact_image_reference = f"{normalized_image_repository}@{artifact_image_digest}"
             scan_artifact_candidate(
                 image_reference=artifact_image_reference,
-                cache_reference=f"{normalized_image_repository}:{ARTIFACT_SCAN_CACHE_TAG_PREFIX}",
                 base_reference=runtime_base_provenance.digest_reference,
             )
             require_staged_artifact_context_unchanged(staged_context_root=staged_context_root, staged_context=staged_context)
@@ -1062,7 +1058,6 @@ def build_artifact_candidate(
 def scan_artifact_candidate(
     *,
     image_reference: str,
-    cache_reference: str,
     base_reference: str,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="odoo-artifact-scan-") as scan_directory:
@@ -1097,7 +1092,6 @@ def scan_artifact_candidate(
             environment_overrides={
                 "SCAN_IMAGE": image_reference,
                 "SCAN_BASE_REFERENCE": base_reference,
-                "SCAN_DATABASE_CACHE_IMAGE": cache_reference,
                 "SCAN_DATABASE_CACHE": "",
                 "SCAN_DATABASE_SHA256": "",
                 "SCAN_JAVA_DATABASE_SHA256": "",
