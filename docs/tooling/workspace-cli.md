@@ -870,10 +870,10 @@ Notes
   Linux publisher uses a file-backed Docker registry login for the scanner.
   The shared scanner checks every runnable platform on the built
   digest. A fixable HIGH or CRITICAL finding blocks the tag and manifest.
-  Unfixed findings at those severities appear in the build summary. If both
-  upstream database registries fail after retries, the scan uses the last good
-  cached databases from the shared public Trivy cache and reports each cached
-  database's age. An unavailable scanner or invalid report fails publication.
+  Unfixed findings at those severities appear in the build summary. The scan
+  tries both upstream database registries, then retries once. If neither
+  registry supplies the database, the publisher fails and tells you to rerun
+  the build. An invalid report also fails publication.
 - Publish extracts each target platform's dependency sidecar from the scanned
   digest and verifies the sidecars against the staged lock hashes and source
   commits. It assigns the requested tag to that same digest and writes
