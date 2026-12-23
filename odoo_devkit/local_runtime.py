@@ -64,6 +64,11 @@ expand_addon_paths = cast(_ExpandAddonPaths, runpy.run_path(str(_addon_path_scri
 ScalarValue = str | int | float | bool
 ScalarMap = dict[str, ScalarValue]
 DEFAULT_ARTIFACT_IMAGE_PLATFORMS = (DEFAULT_ODOO_PLATFORM,)
+ARTIFACT_SCAN_URL = (
+    "https://raw.githubusercontent.com/cbusillo/.github/dc05e01af0300ece123ffe4f25d635eae48863df/actions/scan-image/scan.sh"
+)
+ARTIFACT_SCAN_CACHE_TAG_PREFIX = "devkit-trivy-database-cache"
+ARTIFACT_BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
 GIT_SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
 DEPENDENCY_SOURCE_REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SOURCE_GITHUB_TOKEN_ENV_KEYS = ("ODOO_DEVKIT_SOURCE_GITHUB_TOKEN", "ODOO_SOURCE_GITHUB_TOKEN")
@@ -657,6 +662,13 @@ def publish_runtime_artifact(
         raise RuntimeCommandError("Artifact publish requires a non-empty image repository.")
     if not normalized_image_tag:
         raise RuntimeCommandError("Artifact publish requires a non-empty image tag.")
+    if not build_only:
+        if re.fullmatch(r"[a-z0-9][a-z0-9._:/-]*", normalized_image_repository) is None:
+            raise RuntimeCommandError("Artifact publish requires a valid registry image repository.")
+        if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", normalized_image_tag) is None:
+            raise RuntimeCommandError("Artifact publish requires a valid image tag.")
+        if normalized_image_tag.startswith(f"{ARTIFACT_SCAN_CACHE_TAG_PREFIX}-"):
+            raise RuntimeCommandError(f"Artifact publish reserves {ARTIFACT_SCAN_CACHE_TAG_PREFIX} for the scan database.")
     normalized_platforms = tuple(platform.strip() for platform in platforms if platform.strip())
     if not normalized_platforms:
         raise RuntimeCommandError("Artifact publish requires at least one target platform.")
@@ -866,12 +878,11 @@ def publish_runtime_artifact(
             "production",
             "--platform",
             ",".join(normalized_platforms),
-            "--tag",
-            f"{normalized_image_repository}:{normalized_image_tag}",
+            "--output",
+            f"type=image,name={normalized_image_repository},push=true,push-by-digest=true,name-canonical=true",
             "--metadata-file",
             str(build_metadata_file),
         ]
-        build_command.append("--push")
         if github_token is not None:
             build_command.extend(["--secret", "id=github_token,env=GITHUB_TOKEN"])
         if no_cache:
@@ -891,16 +902,22 @@ def publish_runtime_artifact(
                 github_token=github_token is not None,
             )
         else:
-            run_command(
-                runtime_repo_path=staged_context_root,
-                command=build_command,
-                environment_overrides=build_environment,
+            build_artifact_candidate(
+                staged_context_root=staged_context_root,
+                build_command=build_command,
+                build_environment=build_environment,
             )
             artifact_image_digest = resolve_buildx_metadata_image_digest(build_metadata_file)
+            artifact_image_reference = f"{normalized_image_repository}@{artifact_image_digest}"
+            scan_artifact_candidate(
+                image_reference=artifact_image_reference,
+                cache_reference=f"{normalized_image_repository}:{ARTIFACT_SCAN_CACHE_TAG_PREFIX}",
+                base_reference=runtime_base_provenance.digest_reference,
+            )
             require_staged_artifact_context_unchanged(staged_context_root=staged_context_root, staged_context=staged_context)
             extract_published_dependency_evidence(
                 staged_context_root=staged_context_root,
-                image_reference=f"{normalized_image_repository}@{artifact_image_digest}",
+                image_reference=artifact_image_reference,
                 platforms=normalized_platforms,
                 evidence_root=evidence_root,
                 build_environment=build_environment,
@@ -977,6 +994,23 @@ def publish_runtime_artifact(
         release_compatibility=release_inventory,
     )
 
+    artifact_tag_reference = f"{normalized_image_repository}:{normalized_image_tag}"
+    run_command(
+        runtime_repo_path=runtime_repo_path,
+        command=[
+            "docker",
+            "buildx",
+            "imagetools",
+            "create",
+            "--prefer-index=false",
+            "--tag",
+            artifact_tag_reference,
+            artifact_image_reference,
+        ],
+    )
+    if resolve_image_digest(artifact_tag_reference) != artifact_image_digest:
+        raise RuntimeCommandError("Published tag does not match the scanned image digest.")
+
     normalized_output_file = None if output_file is None else output_file.expanduser().resolve()
     if normalized_output_file is not None:
         normalized_output_file.parent.mkdir(parents=True, exist_ok=True)
@@ -988,6 +1022,89 @@ def publish_runtime_artifact(
         manifest_payload=manifest_payload,
         output_file=normalized_output_file,
     )
+
+
+def build_artifact_candidate(
+    *,
+    staged_context_root: Path,
+    build_command: list[str],
+    build_environment: dict[str, str],
+) -> None:
+    builder = staged_context_root.name
+    run_command(
+        runtime_repo_path=staged_context_root,
+        command=[
+            "docker",
+            "buildx",
+            "create",
+            "--name",
+            builder,
+            "--driver",
+            "docker-container",
+            "--driver-opt",
+            f"image={ARTIFACT_BUILDKIT_IMAGE}",
+        ],
+    )
+    try:
+        run_command(
+            runtime_repo_path=staged_context_root,
+            command=[*build_command[:3], "--builder", builder, *build_command[3:]],
+            environment_overrides=build_environment,
+        )
+    finally:
+        if run_command_best_effort(
+            runtime_repo_path=staged_context_root,
+            command=["docker", "buildx", "rm", builder],
+        ):
+            print(f"Could not remove the artifact builder {builder}.", file=sys.stderr)
+
+
+def scan_artifact_candidate(
+    *,
+    image_reference: str,
+    cache_reference: str,
+    base_reference: str,
+) -> None:
+    with tempfile.TemporaryDirectory(prefix="odoo-artifact-scan-") as scan_directory:
+        working_directory = Path(scan_directory)
+        scanner = working_directory / "scan-image.sh"
+        try:
+            run_command(
+                runtime_repo_path=working_directory,
+                command=[
+                    "curl",
+                    "--disable",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--location",
+                    "--retry",
+                    "2",
+                    "--max-time",
+                    "30",
+                    "--output",
+                    str(scanner),
+                    ARTIFACT_SCAN_URL,
+                ],
+            )
+        except (OSError, RuntimeCommandError) as error:
+            raise RuntimeCommandError(
+                "Image scan could not run. The shared scanner could not be downloaded. This is not a vulnerability finding."
+            ) from error
+        run_command(
+            runtime_repo_path=working_directory,
+            command=["bash", str(scanner)],
+            environment_overrides={
+                "SCAN_IMAGE": image_reference,
+                "SCAN_BASE_REFERENCE": base_reference,
+                "SCAN_DATABASE_CACHE_IMAGE": cache_reference,
+                "SCAN_DATABASE_CACHE": "",
+                "SCAN_DATABASE_SHA256": "",
+                "SCAN_JAVA_DATABASE_SHA256": "",
+                "SCAN_REPORT_PATH": "",
+                "GITHUB_OUTPUT": "",
+            },
+        )
 
 
 def require_base_runtime_dependency_compatibility(

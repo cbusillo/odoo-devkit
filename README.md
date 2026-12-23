@@ -335,8 +335,9 @@ launchplane#2602.
 
 `platform runtime publish` stages the tenant addons plus shared addons into a
 real build context, requires clean git worktrees for the repos it captures,
-pushes the resulting image, resolves the pushed digest, and emits a
-control-plane-compatible artifact manifest JSON file.
+pushes the resulting image by digest, and checks that exact image with the
+shared vulnerability scanner. After passing, Devkit tags that digest and
+emits the Launchplane artifact manifest JSON file.
 Dependency consumers read the published base's baked Python catalog and derive
 staged support/tenant locks automatically, preserving source locks and genuine
 version conflicts. Local builds, addon CI and explicit host preparation use the same
