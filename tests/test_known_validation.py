@@ -180,6 +180,7 @@ class KnownValidationTests(unittest.TestCase):
             "scripts/ci/runner/Dockerfile",
             "scripts/ci/known_validation.py",
             "scripts/ci/require_build_inputs.py",
+            "scripts/regenerate-shopify-orders.py",
             "website-bootstrap.toml",
             "new-runtime-input.yaml",
             ".github/workflows/build.yml",

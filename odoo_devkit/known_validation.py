@@ -44,7 +44,6 @@ def is_outside_addon_validation(path: str) -> bool:
         return True
     return path.endswith(".md") or path in {
         "renovate.json",
-        "scripts/regenerate-shopify-orders.py",
         "scripts/workspace-status",
         "scripts/workspace-sync",
     }
