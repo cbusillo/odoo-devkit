@@ -154,3 +154,45 @@ deployable artifact manifest. The workflow does not publish an image or ask
 Launchplane to deploy, promote, or change data. Credentials remain in the
 tenant's existing secret bindings. Local Compose `runtime build` continues to
 serve local development; it does not validate the production artifact.
+
+## Product Build
+
+CM and OPW keep the `.github/workflows/build.yml` entry point, job names,
+permissions, source-event selection and runner labels. Each job checks out the
+same Devkit commit from `workspace.toml`. The runtime entry identifies that
+same repository and commit. There is no separate action pin or Launchplane
+workflow call.
+
+| Mode | Runner and evidence |
+| --- | --- |
+| Public screen | GitHub-hosted, public source and style checks only. No runner recipe, private credentials, or image. |
+| Trusted PR or default push | Hosted preparation, then one fresh runner per private job. The recipe is `addon-runner-recipe-<attempt>`. A successful publish uploads `artifact-manifest-<attempt>/artifact-manifest.json` after tenant checks. |
+| Merge-train push | Exact-source runner recipe and read-only registry access. The build uploads `candidate-build-check-<attempt>` after checking the image locally. |
+| Manual plan | GitHub-hosted, exact default-branch commit only. Uploads `examined-input-plan-<commit>`. A later retry of a default-branch push can use the plan. |
+
+The preparation step can reuse a successful full addon validation for the same
+tree in this repository, including a merge whose same-tree parent was tested.
+A public screen, skipped full test step, or missing evidence cannot stand in
+for that success. OPW also keeps its existing shortcut for classified
+non-addon changes. CM requires addon validation from the current run attempt
+or a reuse decision backed by the exact tree. When that attempt check fails,
+use **Re-run all jobs**.
+
+CM adds its tenant install roots after verifying that the examined image
+contains them. OPW runs its immutable addon dependency and SQL checks before
+reporting the artifact. The report step uploads the existing schema and
+filename. Launchplane reads that artifact using the product's own run and
+attempt.
+
+The caller binds the private source token to the full addon suite, its input
+check, and the trusted image build. Only publish mode receives the package
+publisher token. Candidate builds get the workflow's package-read token.
+Checkout, validation history, plan lookup and plan download use the workflow
+token under their existing job permissions. Public screening and reporting
+receive neither private token. Each trusted build uses a temporary Docker
+client configuration that is removed on exit.
+
+TK can reuse the runner recipe, manual plan and artifact reporting pieces.
+Adopting the image build also requires carrying its runtime instance and token
+policy. Keep TK's addon tests and workspace checks in its CI workflow and
+preserve the check name attached to its merge-train build.

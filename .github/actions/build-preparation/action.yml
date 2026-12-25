@@ -1,0 +1,55 @@
+---
+name: Prepare tenant Build
+description: Reuse proven addon validation and upload the one-job runner recipe.
+
+inputs:
+  source-commit:
+    description: Exact tenant source commit
+    required: true
+  validation-job:
+    description: Job name used for full addon validation
+    required: true
+  candidate:
+    description: Whether this run checks a merge-train commit
+    required: true
+  change-base:
+    description: Base for the optional non-addon-only change check
+    default: ''
+
+outputs:
+  validation-known:
+    description: Whether full addon validation can be reused
+    value: ${{ steps.known.outputs.known }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check previous addon validation
+      id: known
+      if: inputs.candidate != 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ github.token }}
+        SOURCE_COMMIT: ${{ inputs.source-commit }}
+        VALIDATION_JOB: ${{ inputs.validation-job }}
+        CHANGE_BASE: ${{ inputs.change-base }}
+      run: python3 "$ACTION_PATH/../../../odoo_devkit/known_validation.py"
+
+    - name: Stage this attempt's fresh runner recipe
+      shell: bash
+      env:
+        SOURCE_COMMIT: ${{ inputs.source-commit }}
+      run: |
+        set -euo pipefail
+        recipe="$RUNNER_TEMP/addon-runner-recipe"
+        mkdir "$recipe"
+        cp source/scripts/ci/runner/{Dockerfile,entrypoint.sh} "$recipe/"
+        printf '%s\n' "$SOURCE_COMMIT" >"$recipe/source-commit"
+
+    - name: Upload the exact-source runner recipe
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: addon-runner-recipe-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/addon-runner-recipe
+        if-no-files-found: error
