@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from typing import Any
 from urllib.parse import quote
 
 PAGE_SIZE = 100
+DELETE_INTERVAL = 1
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -126,7 +128,9 @@ def main() -> None:
     image = f"ghcr.io/{owner}/{package}"
     selected = candidates(versions, closed, context)
     if args.delete:
-        for version in selected:
+        for index, version in enumerate(selected):
+            if index:
+                time.sleep(DELETE_INTERVAL)
             github_request(f"{versions_path}/{version.id}", delete_token, method="DELETE")
             sys.stdout.write(f"Deleted {version.id} {version.digest}\n")
             sys.stdout.flush()

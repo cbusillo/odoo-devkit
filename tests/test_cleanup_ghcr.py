@@ -106,12 +106,18 @@ class CleanupTests(unittest.TestCase):
         assert "Deleted versions: 0" in report.getvalue()
         assert f"700 {DIGEST} ({tag(7)})" in report.getvalue()
 
-    def test_delete_keeps_versions_tagged_both_main_and_pr_and_logs_deletions(self) -> None:
+    def test_delete_pauses_and_stops_at_a_failed_delete(self) -> None:
         responses = [
             ({"owner": {"type": "User"}}, ""),
-            ({"version_count": 3}, ""),
+            ({"version_count": 4}, ""),
             ([{"id": 70, "number": 7, "state": "closed"}], ""),
-            ([version_row(701, [f"example-main-{COMMIT}", tag(7)]), version_row(702, [tag(7)]), version_row(703, [tag(7)])], ""),
+            (
+                [
+                    version_row(701, [f"example-main-{COMMIT}", tag(7)]),
+                    *(version_row(number, [tag(7)]) for number in (702, 703, 704)),
+                ],
+                "",
+            ),
             (None, ""),
             RuntimeError("delete refused"),
         ]
@@ -129,6 +135,7 @@ class CleanupTests(unittest.TestCase):
             patch.object(Path, "read_text", return_value='[runtime]\ncontext = "example"'),
             patch.object(cleanup_ghcr, "github_request", side_effect=responses) as request,
             patch.object(sys, "stdout", new_callable=StringIO) as report,
+            patch.object(cleanup_ghcr.time, "sleep") as sleep,
             self.assertRaisesRegex(RuntimeError, "delete refused"),  # noqa: PT027
         ):
             cleanup_ghcr.main()
@@ -137,3 +144,4 @@ class CleanupTests(unittest.TestCase):
         assert all(call.args[1] == "delete-token" for call in writes)
         assert "Deleted 702" in report.getvalue()
         assert "Deleted 703" not in report.getvalue()
+        sleep.assert_called_once_with(cleanup_ghcr.DELETE_INTERVAL)
