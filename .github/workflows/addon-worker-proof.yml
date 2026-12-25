@@ -1,0 +1,72 @@
+name: Shared addon worker proof
+on:
+  push:
+    branches: [work/addon-auto-workers]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        arm: [before, after]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: cbusillo/odoo-shared-addons
+          ref: 2bde6348b973f5c4f4bda2ea1d9da92b17349f02
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.arm == 'before'
+        with:
+          repository: cbusillo/odoo-devkit
+          ref: 7d0d884edb869d14dcd6142cee66691eb8171c0b
+          path: baseline
+          persist-credentials: false
+      - name: Pin source and start sampling both containers
+        id: inputs
+        run: |
+          echo "image=$(jq -er '.qualityGate.test.addonImage' source/.github/github.json)" >> "$GITHUB_OUTPUT"
+          nproc
+          free -m
+          RUNNER_TRACKING_ID= bash -c '
+            while true; do
+              docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" | awk '\''/^odoo-addon-ci-/ {print systime(), $1, $2}'\''
+              sleep 1
+            done
+          ' > "$RUNNER_TEMP/memory.tsv" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/sampler.pid"
+      - uses: ./baseline/.github/actions/addon-tests
+        if: matrix.arm == 'before'
+        with:
+          command-metadata: source/.github/github.json
+          comparison-base: 2bde6348b973f5c4f4bda2ea1d9da92b17349f02
+          addons-root: source
+          image: ${{ steps.inputs.outputs.image }}
+          output: ${{ runner.temp }}/addon-tests
+          parallel-workers: '2'
+          log-ignore: source/.github/odoo-log-ignore.txt
+      - uses: ./.github/actions/addon-tests
+        if: matrix.arm == 'after'
+        with:
+          command-metadata: source/.github/github.json
+          comparison-base: 2bde6348b973f5c4f4bda2ea1d9da92b17349f02
+          addons-root: source
+          image: ${{ steps.inputs.outputs.image }}
+          output: ${{ runner.temp }}/addon-tests
+          parallel-workers: '2'
+          log-ignore: source/.github/odoo-log-ignore.txt
+      - name: Stop memory sampling
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/sampler.pid")" || true
+          cp "$RUNNER_TEMP/memory.tsv" "$RUNNER_TEMP/addon-tests/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: shared-addon-proof-${{ matrix.arm }}
+          path: ${{ runner.temp }}/addon-tests
