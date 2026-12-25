@@ -1,0 +1,26 @@
+---
+name: Screen tenant Build source
+description: Check style, pinned sources and lockfiles using public inputs.
+
+runs:
+  using: composite
+  steps:
+    - name: Check addon style
+      uses: ./odoo-devkit/.github/actions/addon-tests
+      with:
+        command-metadata: source/.github/github.json
+        style-only: 'true'
+        addons-root: source/addons
+        tenant: source
+        support-root: odoo-shared-addons
+        output: ${{ runner.temp }}/addon-tests
+
+    - name: Screen source without private inputs
+      shell: bash
+      working-directory: source
+      run: |
+        set -euo pipefail
+        python_version=$(python3 -c 'import tomllib; print(tomllib.load(open("workspace.toml", "rb"))["workspace"]["python"])')
+        uv python install "$python_version"
+        uv --directory ../odoo-devkit run --locked --python "$python_version" platform workspace check-source \
+          --manifest "$PWD/workspace.toml" --related-repo-root "$PWD"

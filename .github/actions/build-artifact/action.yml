@@ -1,0 +1,103 @@
+---
+name: Build tenant artifact
+description: Prepare examined inputs, check a candidate, or publish a tenant image.
+
+inputs:
+  mode:
+    description: plan, candidate, or publish
+    required: true
+  source-commit:
+    description: Exact tenant source commit
+    required: true
+  expected-source-commit:
+    description: Commit supplied with a manually prepared examined plan
+    default: ''
+  examined-input-plan:
+    description: Nonsecret examined plan JSON supplied by workflow dispatch
+    default: ''
+  source-token:
+    description: Private artifact source read token
+    default: ''
+  publish-token:
+    description: Token that can push the tenant image
+    default: ''
+
+outputs:
+  manifest-file:
+    description: Published image manifest for the caller to check and report
+    value: ${{ steps.image.outputs.manifest_file }}
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+    - name: Install Devkit Python
+      shell: bash
+      run: uv python install 3.13
+
+    - name: Prepare exact-commit examined input plan
+      if: inputs.mode == 'plan'
+      shell: bash
+      working-directory: odoo-devkit
+      env:
+        EXPECTED_SOURCE_COMMIT: ${{ inputs.expected-source-commit }}
+        SOURCE_COMMIT: ${{ inputs.source-commit }}
+        EXAMINED_INPUT_PLAN: ${{ inputs.examined-input-plan }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: uv run --no-project --python 3.13 python -m odoo_devkit.build_evidence prepare
+
+    - name: Store exact-commit examined input plan
+      if: inputs.mode == 'plan'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: examined-input-plan-${{ inputs.source-commit }}
+        path: ${{ runner.temp }}/examined-input-plan.json
+        if-no-files-found: error
+
+    - name: Find exact-commit examined input plan
+      if: inputs.mode == 'publish' && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && github.run_attempt > 1
+      id: examined-plan
+      shell: bash
+      working-directory: odoo-devkit
+      env:
+        SOURCE_COMMIT: ${{ inputs.source-commit }}
+        GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: uv run --no-project --python 3.13 python -m odoo_devkit.artifact_provenance
+
+    - name: Download prepared examined input plan
+      if: steps.examined-plan.outputs.artifact_id != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        artifact-ids: ${{ steps.examined-plan.outputs.artifact_id }}
+        run-id: ${{ steps.examined-plan.outputs.run_id }}
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/examined-input-plan
+        merge-multiple: true
+
+    - name: Build trusted artifact
+      if: inputs.mode != 'plan'
+      id: image
+      shell: bash
+      working-directory: source
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        MODE: ${{ inputs.mode }}
+        SOURCE_COMMIT: ${{ inputs.source-commit }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        GHCR_USERNAME: ${{ inputs.mode == 'candidate' && github.actor || github.repository_owner }}
+        GHCR_READ_TOKEN: ${{ inputs.mode == 'candidate' && github.token || '' }}
+        GHCR_TOKEN: ${{ inputs.mode == 'publish' && inputs.publish-token || '' }}
+        SOURCE_GITHUB_TOKEN: ${{ inputs.source-token }}
+        EXAMINED_PLAN_ARTIFACT_ID: ${{ steps.examined-plan.outputs.artifact_id }}
+      run: bash "$ACTION_PATH/build.sh"
+
+    - name: Retain candidate build evidence
+      if: inputs.mode == 'candidate'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: candidate-build-check-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/candidate-build-check.json
+        if-no-files-found: error

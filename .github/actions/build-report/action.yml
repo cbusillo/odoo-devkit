@@ -1,0 +1,48 @@
+---
+name: Report tenant artifact
+description: Verify and upload the artifact manifest after tenant checks pass.
+
+inputs:
+  manifest-file:
+    description: Published artifact manifest
+    required: true
+  source-commit:
+    description: Exact tenant source commit
+    required: true
+  install-roots:
+    description: Space-separated additional tenant install roots
+    default: ''
+
+outputs:
+  artifact-id:
+    description: Published artifact ID
+    value: ${{ steps.report.outputs.artifact_id }}
+  image:
+    description: Image repository and immutable digest
+    value: ${{ steps.report.outputs.image }}
+  image-digest:
+    description: Image digest
+    value: ${{ steps.report.outputs.image_digest }}
+  source-commit:
+    description: Tenant source commit
+    value: ${{ steps.report.outputs.source_commit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Report published artifact
+      id: report
+      shell: bash
+      working-directory: odoo-devkit
+      env:
+        MANIFEST_FILE: ${{ inputs.manifest-file }}
+        SOURCE_COMMIT: ${{ inputs.source-commit }}
+        INSTALL_ROOTS: ${{ inputs.install-roots }}
+      run: uv run --no-project --python 3.13 python -m odoo_devkit.build_evidence report
+
+    - name: Upload artifact manifest
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: artifact-manifest-${{ github.run_attempt }}
+        path: ${{ inputs.manifest-file }}
+        if-no-files-found: error
