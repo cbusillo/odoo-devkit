@@ -1,5 +1,4 @@
-# ruff: noqa: INP001
-from __future__ import annotations
+from __future__ import annotations  # noqa: INP001
 
 import logging
 from collections.abc import Callable
