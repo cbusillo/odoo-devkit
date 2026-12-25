@@ -1,9 +1,8 @@
-import json
 import os
 import sys
 import unittest
+from io import StringIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from odoo_devkit import cleanup_ghcr
@@ -35,37 +34,30 @@ class CleanupTests(unittest.TestCase):
         ]
         selected_tags = [[tag(7)], [tag(7), tag(9)]]
         versions = [cleanup_ghcr.Version(index, DIGEST, tuple(tags)) for index, tags in enumerate(selected_tags + mixed_tags)]
-        self.assertEqual(cleanup_ghcr.candidates(versions, {7, 9}, "example"), versions[:2])
+        assert cleanup_ghcr.candidates(versions, {7, 9}, "example") == versions[:2]
 
     def test_protection_includes_digest_and_preview_reference(self) -> None:
         versions = [cleanup_ghcr.Version(1, DIGEST, (tag(7),))]
-        payload = {
-            "status": "ok",
-            "protected_artifacts": {
-                "schema_version": 1,
-                "product": "example",
-                "context": "",
-                "warnings": [],
-                "artifact_ids": [f"{IMAGE}@{DIGEST}"],
-                "image_references": [f"{IMAGE}:{tag(7)}"],
-                "image_digests": [],
-            },
+        inventory = {
+            "schema_version": 1,
+            "product": "example",
+            "context": "",
+            "warnings": [],
+            "artifact_ids": [f"{IMAGE}@{DIGEST}"],
+            "image_references": [f"{IMAGE}:{tag(7)}"],
+            "image_digests": [],
         }
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "protected.json"
-            path.write_text(json.dumps(payload))
-            references = cleanup_ghcr.protected_versions(path, IMAGE, "example", versions)
-            self.assertEqual(
-                references & cleanup_ghcr.image_references(IMAGE, versions[0]),
-                {
-                    f"{IMAGE}@{DIGEST}",
-                    f"{IMAGE}:{tag(7)}",
-                },
-            )
-            payload["protected_artifacts"]["warnings"] = ["A preview could not be read"]
-            path.write_text(json.dumps(payload))
-            with self.assertRaisesRegex(ValueError, "warning-free"):
-                cleanup_ghcr.protected_versions(path, IMAGE, "example", versions)
+        payload = {"status": "ok", "protected_artifacts": inventory}
+        references = cleanup_ghcr.protected_versions(payload, IMAGE, "example", versions)
+        assert references & cleanup_ghcr.image_references(IMAGE, versions[0]) == {
+            f"{IMAGE}@{DIGEST}",
+            f"{IMAGE}:{tag(7)}",
+        }
+        with self.assertRaisesRegex(ValueError, "no references"):  # noqa: PT027
+            cleanup_ghcr.protected_versions(payload, "ghcr.io/example/other", "example", versions)
+        inventory["warnings"] = ["A preview could not be read"]
+        with self.assertRaisesRegex(ValueError, "warning-free"):  # noqa: PT027
+            cleanup_ghcr.protected_versions(payload, IMAGE, "example", versions)
 
     def test_reads_later_pages_and_rejects_repeated_or_invalid_rows(self) -> None:
         first = [{"id": number} for number in range(cleanup_ghcr.PAGE_SIZE)]
@@ -76,10 +68,10 @@ class CleanupTests(unittest.TestCase):
                 patch.object(cleanup_ghcr, "github_request", side_effect=[(first, ""), (ending, "")]) as request,
             ):
                 if ending == [last]:
-                    self.assertEqual(list(cleanup_ghcr.pages("/inventory", "read-token")), [*first, last])
-                    self.assertIn("page=2", request.call_args.args[0])
+                    assert list(cleanup_ghcr.pages("/inventory", "read-token")) == [*first, last]
+                    assert "page=2" in request.call_args.args[0]
                 else:
-                    with self.assertRaises(ValueError):
+                    with self.assertRaises(ValueError):  # noqa: PT027
                         list(cleanup_ghcr.pages("/inventory", "read-token"))
 
     def test_a_failed_or_incomplete_read_sends_no_delete(self) -> None:
@@ -101,15 +93,17 @@ class CleanupTests(unittest.TestCase):
                     },
                 ),
                 patch.object(
-                    sys, "argv", ["cleanup_ghcr", "--delete", "--product", "example", "--protected-artifacts", "protected.json"]
+                    sys,
+                    "argv",
+                    ["cleanup_ghcr", "--delete", "--product", "example", "--launchplane-url", "https://launchplane.example"],
                 ),
                 patch.object(Path, "read_text", return_value='[runtime]\ncontext = "example"'),
                 patch.object(cleanup_ghcr, "github_request", side_effect=responses) as request,
             ):
-                with self.assertRaises((RuntimeError, ValueError, KeyError)):
+                with self.assertRaises((RuntimeError, ValueError, KeyError)):  # noqa: PT027
                     cleanup_ghcr.main()
-                self.assertEqual(request.call_count, 4)
-                self.assertTrue(all(call.kwargs.get("method", "GET") == "GET" for call in request.call_args_list))
+                assert request.call_count == 4
+                assert all(call.kwargs.get("method", "GET") == "GET" for call in request.call_args_list)
 
     def test_report_never_deletes_and_uses_manifest_prefix_and_repository_package(self) -> None:
         responses = [
@@ -123,11 +117,59 @@ class CleanupTests(unittest.TestCase):
             patch.object(sys, "argv", ["cleanup_ghcr"]),
             patch.object(Path, "read_text", return_value='[runtime]\ncontext = "example"'),
             patch.object(cleanup_ghcr, "github_request", side_effect=responses) as request,
-            patch("builtins.print") as report,
+            patch.object(sys, "stdout", new_callable=StringIO) as report,
         ):
             cleanup_ghcr.main()
-        self.assertEqual(request.call_count, 4)
-        self.assertIn("/orgs/example/packages/container/product/versions?", request.call_args.args[0])
-        self.assertTrue(all(call.kwargs.get("method", "GET") == "GET" for call in request.call_args_list))
-        self.assertIn("Deleted versions: 0", report.call_args.args[0])
-        self.assertIn(f"700 {DIGEST} ({tag(7)})", report.call_args.args[0])
+        assert request.call_count == 4
+        assert "/orgs/example/packages/container/product/versions?" in request.call_args.args[0]
+        assert all(call.kwargs.get("method", "GET") == "GET" for call in request.call_args_list)
+        assert "Deleted versions: 0" in report.getvalue()
+        assert f"700 {DIGEST} ({tag(7)})" in report.getvalue()
+
+    def test_delete_skips_protected_versions_and_reports_success_before_a_refusal(self) -> None:
+        responses = [
+            ({"owner": {"type": "User"}}, ""),
+            ({"version_count": 3}, ""),
+            ([{"id": 70, "number": 7, "state": "closed"}], ""),
+            ([version_row(701, [f"example-main-{COMMIT}"]), version_row(702, [tag(7)]), version_row(703, [tag(7)])], ""),
+            (None, ""),
+            RuntimeError("delete refused"),
+        ]
+        protected = {
+            "status": "ok",
+            "protected_artifacts": {
+                "schema_version": 1,
+                "product": "example",
+                "context": "",
+                "warnings": [],
+                "artifact_ids": [],
+                "image_references": [f"{IMAGE}:example-main-{COMMIT}"],
+                "image_digests": [],
+            },
+        }
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GITHUB_REPOSITORY": "example/product",
+                    "GITHUB_TOKEN": "read-token",
+                    "GITHUB_DELETE_TOKEN": "delete-token",
+                    "LAUNCHPLANE_READ_TOKEN": "protection-token",
+                },
+                clear=True,
+            ),
+            patch.object(
+                sys, "argv", ["cleanup_ghcr", "--delete", "--product", "example", "--launchplane-url", "https://launchplane.example"]
+            ),
+            patch.object(Path, "read_text", return_value='[runtime]\ncontext = "example"'),
+            patch.object(cleanup_ghcr, "launchplane_protection", return_value=protected),
+            patch.object(cleanup_ghcr, "github_request", side_effect=responses) as request,
+            patch.object(sys, "stdout", new_callable=StringIO) as report,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "delete refused"):  # noqa: PT027
+                cleanup_ghcr.main()
+        writes = [call for call in request.call_args_list if call.kwargs.get("method") == "DELETE"]
+        assert [call.args[0].rsplit("/", 1)[-1] for call in writes] == ["702", "703"]
+        assert all(call.args[1] == "delete-token" for call in writes)
+        assert "Deleted 702" in report.getvalue()
+        assert "Deleted 703" not in report.getvalue()

@@ -211,7 +211,6 @@ pull requests before reporting. A candidate must carry at least one tag,
 and each tag must exactly match that product's full-SHA PR build form and
 name a closed PR. The action uses the workflow token for reads and does
 not expose deletion. A report alone does not establish that a candidate
-is safe to remove. The CLI's delete mode requires a fresh, complete
-Launchplane product protection response and a separately supplied deletion
-credential. The product's package binding and authorization govern that
+is safe to remove. The CLI's delete mode reads the protection inventory from Launchplane in the same run and requires
+a separately supplied deletion credential. The product's package binding and authorization govern that
 credential.
