@@ -1,9 +1,11 @@
 import os
 import sys
 import unittest
+from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from unittest.mock import call as mock_call
 
 from odoo_devkit import cleanup_ghcr
 
@@ -129,6 +131,7 @@ class CleanupTests(unittest.TestCase):
             patch.object(Path, "read_text", return_value='[runtime]\ncontext = "example"'),
             patch.object(cleanup_ghcr, "github_request", side_effect=responses) as request,
             patch.object(sys, "stdout", new_callable=StringIO) as report,
+            patch.object(cleanup_ghcr.time, "sleep") as sleep,
             self.assertRaisesRegex(RuntimeError, "delete refused"),  # noqa: PT027
         ):
             cleanup_ghcr.main()
@@ -137,3 +140,43 @@ class CleanupTests(unittest.TestCase):
         assert all(call.args[1] == "delete-token" for call in writes)
         assert "Deleted 702" in report.getvalue()
         assert "Deleted 703" not in report.getvalue()
+
+        sleep.assert_called_once_with(cleanup_ghcr.DELETE_INTERVAL)
+
+    @staticmethod
+    def test_delete_retries_the_same_version_after_a_rate_limit() -> None:
+        version_path = "/versions/7"
+        minimum_wait = 120
+        throttled = cleanup_ghcr.DeleteRateLimitError(version_path, HTTPStatus.TOO_MANY_REQUESTS, minimum_wait)
+        with (
+            patch.object(cleanup_ghcr, "github_request", side_effect=[throttled, (None, "")]) as request,
+            patch.object(cleanup_ghcr.time, "sleep") as sleep,
+            patch.object(sys, "stdout", new_callable=StringIO),
+        ):
+            cleanup_ghcr.delete_version(version_path, "delete-token")
+        sleep.assert_called_once_with(minimum_wait)
+        assert request.call_args_list == [mock_call(version_path, "delete-token", method="DELETE")] * 2
+
+    def test_ordinary_forbidden_delete_is_not_retried(self) -> None:
+        response = Mock(status=HTTPStatus.FORBIDDEN)
+        response.getheader.side_effect = lambda _name, default=None: default
+        response.read.return_value = b'{"message": "Resource not accessible by integration"}'
+        with (
+            patch.object(cleanup_ghcr.http.client, "HTTPSConnection") as connection,
+            patch.object(cleanup_ghcr.time, "sleep") as sleep,
+            self.assertRaisesRegex(RuntimeError, "403 for DELETE"),  # noqa: PT027
+        ):
+            connection.return_value.getresponse.return_value = response
+            cleanup_ghcr.delete_version("/versions/7", "delete-token")
+        sleep.assert_not_called()
+        connection.return_value.request.assert_called_once()
+
+    @staticmethod
+    def test_primary_rate_limit_waits_until_reset() -> None:
+        response = Mock(status=HTTPStatus.FORBIDDEN)
+        now = 1000
+        reset_at = 1075
+        headers = {"Retry-After": "20", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(reset_at)}
+        response.getheader.side_effect = headers.get
+        with patch.object(cleanup_ghcr.time, "time", return_value=now):
+            assert cleanup_ghcr.rate_limit_wait(response) == reset_at - now
