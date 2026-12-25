@@ -11,7 +11,7 @@ import requests
 
 from .inventory import class_method_seconds
 
-_ARTIFACT_NAME = re.compile(r"addon-test-evidence-\d+$")
+_ARTIFACT_NAME = re.compile(r"(?:[\w.-]+-)?addon-test(?:-evidence|s)(?:-\d+)?")
 _WORKER_LOG = re.compile(r"shards/\d+\.log$")
 _MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
 _MAX_EVIDENCE_BYTES = 64 * 1024 * 1024

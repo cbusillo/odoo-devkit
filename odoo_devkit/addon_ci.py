@@ -22,7 +22,8 @@ from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Literal, TextIO, TypedDict
 
-from .addon_shards.inventory import PARALLEL_WORKERS
+from .addon_shards.inventory import NATIVE_SUMMARY
+from .addon_shards.resources import MAX_WORKERS, worker_capacity
 from .artifact_inputs import effective_artifact_input_sources, load_artifact_inputs_definition
 from .base_python import DEFAULT_ODOO_PLATFORM, read_base_python_catalogs
 from .dependency_workspace import derive_base_python_lock, stage_publishable_dependency_workspace
@@ -65,6 +66,7 @@ class AddonResult(TypedDict, total=False):
     failed: int
     errors: int
     tests: int
+    post_install_workers: int
     unexpected_log_records: int
     seconds: float
     cleanup_error: str
@@ -132,14 +134,24 @@ def read_log_ignore(path: Path) -> list[re.Pattern[str]]:
     return patterns
 
 
-def unexpected_log_records(logs: list[str], ignore: list[re.Pattern[str]]) -> list[str]:
+def unexpected_log_records(logs: list[str], ignore: list[re.Pattern[str]], *, allow_empty_seed: bool = False) -> list[str]:
     unexpected = []
     for log in logs:
         starts = list(LOG_RECORD.finditer(log))
         ends = [*(match.start() for match in starts[1:]), len(log)] if starts else []
         for start, end in zip(starts, ends, strict=True):
             record = log[start.start() : end].rstrip("\n")
-            if start["level"] in {"WARNING", "ERROR", "CRITICAL"} and not any(pattern.search(record) for pattern in ignore):
+            level = start["level"]
+            if level not in {"WARNING", "ERROR", "CRITICAL"}:
+                continue
+            if (
+                allow_empty_seed
+                and level == "WARNING"
+                and (summary := NATIVE_SUMMARY.search(record))
+                and summary.groups() == ("0", "0", "0", TEST_DATABASE)
+            ):
+                continue
+            if not any(pattern.search(record) for pattern in ignore):
                 unexpected.append(record)
     return unexpected
 
@@ -300,7 +312,7 @@ def build_test_image(image: str, tenant: Path | None, context: Path, tag: str, *
     command(["docker", "build", "--platform", platform, "--build-arg", f"BASE_IMAGE={image}", "--tag", tag, str(context)])
 
 
-def stage_parallel_tests(workers: int, container: str, output: Path, method_seconds: dict[str, float]) -> None:
+def stage_parallel_tests(container: str, output: Path, method_seconds: dict[str, float]) -> None:
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         staged = Path(temp)
         scripts = staged / "ci-runner"
@@ -309,12 +321,13 @@ def stage_parallel_tests(workers: int, container: str, output: Path, method_seco
         package = scripts / "addon_shards"
         package.mkdir()
         package.chmod(0o755)
-        for filename in ("__init__.py", "inventory.py", "runner.py", "suite.py"):
+        for filename in ("__init__.py", "inventory.py", "resources.py", "runner.py", "suite.py"):
             destination = package / filename
             shutil.copyfile(Path(__file__).with_name("addon_shards") / filename, destination)
             destination.chmod(0o755 if filename == "suite.py" else 0o644)
         settings_file = scripts / "settings.json"
-        settings_file.write_text(json.dumps({"workers": workers, "method_seconds": method_seconds}))
+        capacity = worker_capacity() if sys.platform == "linux" else MAX_WORKERS
+        settings_file.write_text(json.dumps({"capacity": capacity, "method_seconds": method_seconds}))
         settings_file.chmod(0o644)
         command(["docker", "cp", str(scripts), f"{container}:/opt/ci-runner"])
 
@@ -381,16 +394,13 @@ def run_tests(
     output: Path,
     timeout: int,
     devkit_checks: bool = False,
-    parallel_workers: int | None = None,
     log_ignore: Path | None = None,
     cached_database: str | None = None,
     canceled: Event | None = None,
     runner_slot: RunnerSlot | None = None,
 ) -> None:
-    parallel = parallel_workers is not None
+    parallel = not devkit_checks and runner_slot is None
     ignore = read_log_ignore(log_ignore) if log_ignore is not None else None
-    if parallel and output.exists() and any(output.iterdir()):
-        raise ValueError("Use an empty output directory for parallel evidence")
     owned_addons = discover_addons(addons_root)
     install_addons = set(owned_addons)
     token = f"odoo-addon-ci-{uuid.uuid4().hex}"
@@ -412,6 +422,8 @@ def run_tests(
         create_resource = partial(command, pass_fds=(runner_slot.lock_fd,))
     started = time.monotonic()
     output.mkdir(parents=True, exist_ok=True)
+    if parallel:
+        (output / "shards").mkdir()
     result: AddonResult = {"addons": owned_addons, "image": image, "odoo_version": version, "state": "failed"}
     external_sources: list[dict[str, str]] = []
     external_paths: list[str] = []
@@ -641,11 +653,10 @@ def run_tests(
             require_connected(canceled)
         create_resource(test_command)
         copy_test_inputs(inputs, test_container, output)
-        if parallel_workers is not None:
+        if parallel:
             from .addon_shards.history import read_timing_history
 
-            (output / "shards").mkdir()
-            stage_parallel_tests(parallel_workers, test_container, output, read_timing_history(owned_addons, version))
+            stage_parallel_tests(test_container, output, read_timing_history(owned_addons, version))
         exit_code = 1
         with (output / "odoo.log").open("w", encoding="utf-8") as log_file:
             try:
@@ -686,13 +697,18 @@ def run_tests(
         elif exit_code:
             raise ValueError(f"Parallel addon validation exited {exit_code}; see the shard logs")
         else:
-            count = json.loads((output / "shards/counts.json").read_text())["tests"]
+            counts = json.loads((output / "shards/counts.json").read_text())
+            count = counts["tests"]
             if type(count) is not int or count <= 0:
                 raise ValueError("No completed native tests in the parallel result")
-            result.update(failed=0, errors=0, tests=count)
+            result.update(failed=0, errors=0, tests=count, post_install_workers=counts["post_install_workers"])
         if ignore is not None:
-            shard_logs = [path.read_text(encoding="utf-8") for path in sorted(output.glob("shards/*.log"))] if parallel else []
-            unexpected = unexpected_log_records([log, *shard_logs], ignore)
+            unexpected = unexpected_log_records([log], ignore)
+            if parallel:
+                for path in sorted(output.glob("shards/*.log")):
+                    unexpected.extend(
+                        unexpected_log_records([path.read_text(encoding="utf-8")], ignore, allow_empty_seed=path.stem == "seed")
+                    )
             result["unexpected_log_records"] = len(unexpected)
             if unexpected:
                 print("Unexpected Odoo log records:", *unexpected, sep="\n")
@@ -763,12 +779,6 @@ def argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--support-root", type=Path)
     parser.add_argument("--tenant", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument(
-        "--parallel-workers",
-        type=int,
-        choices=PARALLEL_WORKERS,
-        help="Opt in to this many post-install workers (serial if omitted)",
-    )
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument(
         "--log-ignore", type=Path, help="Fail on Odoo WARNING, ERROR or CRITICAL records that no pattern in this file matches"
@@ -813,7 +823,6 @@ def main(
         output=arguments.output.resolve(),
         timeout=arguments.timeout,
         devkit_checks=arguments.devkit_checks,
-        parallel_workers=arguments.parallel_workers,
         log_ignore=arguments.log_ignore.resolve() if arguments.log_ignore else None,
         cached_database=cached_database,
         canceled=canceled,

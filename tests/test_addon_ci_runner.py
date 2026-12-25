@@ -28,6 +28,15 @@ def make_locks(root: Path) -> Path:
 
 class AddonRunnerTests(unittest.TestCase):
     @staticmethod
+    def test_guest_can_import_the_suite_without_site_packages() -> None:
+        subprocess.run(
+            [sys.executable, "-BS", "-c", "from odoo_devkit.addon_ci import main"],
+            cwd=Path(addon_ci.__file__).resolve().parent.parent,
+            check=True,
+            capture_output=True,
+        )
+
+    @staticmethod
     def test_runner_without_configuration_fails_before_docker_or_transport() -> None:
         with (
             patch.dict(os.environ, clear=True),
