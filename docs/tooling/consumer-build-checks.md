@@ -212,6 +212,7 @@ every referenced PR is closed. Builds from main have a main tag, so they
 stay even if the version also has a PR tag. An incomplete or failed read
 stops cleanup before any deletion.
 
-The action reports by default. A caller can set `delete: 'true'` and supply
+The action runs with the build runner's `python3` and reports by default.
+A caller can set `delete: 'true'` and supply
 its existing deletion credential as `delete-token`. Registry and PR reads
 use the workflow token in both modes.
