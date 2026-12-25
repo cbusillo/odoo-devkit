@@ -822,6 +822,27 @@ Notes
   fields before a new addon validates an inherited view. Restores reassert
   credential and cron sanitization between the update and install, and after
   module work before settings hooks. The existing completion readbacks apply.
+- Direct module updates and release-plan maintenance run an early Odoo 20
+  upgrade script. If native XML validation fails while loading module data,
+  Devkit retries it with inherited views from upgrading addons deferred until
+  their XML IDs have loaded. Views being checked, already loaded views and
+  their parents, and views marked `noupdate` retain Odoo's normal visibility.
+  A protected extension that looks for an anchor supplied only by a deferred
+  sibling can still block the update. The retry edits no stored views or active
+  flags. A changed private method signature stops the update and names the
+  method to review. Odoo's loader is the long-term home for this ordering rule
+  because it owns view validation and cleanup.
+- A same-database rollback needs the earlier image to contain this update
+  script. The older code still runs Odoo's normal module cleanup. For each
+  populated field column that cleanup drops, the update logs its table, column
+  and the number of non-NULL rows immediately before removal, with zero after
+  the committed drop. It logs no field values. The report can precede a
+  failure in a later maintenance step. Cleanup can also remove
+  user-created views that inherit from a removed view. A rollback cannot
+  undo arbitrary migrations, recover deleted or rewritten records, or restore
+  data from removed tables. A newer database constraint can still block the
+  earlier code. The column report covers Odoo's field-column drops during the
+  update and gives no assurance about those other changes.
 - `ODOO_RESTORE_KEPT_INTEGRATIONS` (comma-separated) names integrations whose
   restored settings stay, using the integration names of Launchplane's
   read-back: `shopify`, `printnode`, `fishbowl`, `repairshopr`, `cm_data`,

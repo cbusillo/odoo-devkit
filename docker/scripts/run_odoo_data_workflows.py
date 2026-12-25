@@ -16,13 +16,14 @@ import textwrap
 import time
 import uuid
 from collections.abc import Sequence
+from configparser import ConfigParser
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from unittest.mock import patch
 
 import psycopg2
@@ -66,6 +67,7 @@ class ExitCode(IntEnum):
 RUNTIME_SCRIPTS_PATH = "/volumes/scripts"
 BOUNDARY_COMMIT_PARAMETER = "odoo_devkit.credential_boundary_commit"
 ODOO_RELEASE_FILE = Path("/odoo/odoo/release.py")
+GENERATED_ODOO_CONFIG: Final = Path("/volumes/config/_generated.conf")
 
 
 @dataclass(frozen=True)
@@ -1584,9 +1586,8 @@ class OdooDataWorkflowRunner:
             command.append("--addons-path=" + addons_path)
 
         command += ["-d", self.local.db_name, "--no-http"]
-        generated_config_path = Path("/volumes/config/_generated.conf")
-        if generated_config_path.exists():
-            command += ["--config", str(generated_config_path)]
+        if GENERATED_ODOO_CONFIG.exists():
+            command += ["--config", str(GENERATED_ODOO_CONFIG)]
         return command
 
     @staticmethod
@@ -2590,7 +2591,7 @@ with registry.cursor() as cr:
         if resolved["install_modules"]:
             command += ["-i", ",".join(resolved["install_modules"])]
         if resolved["update_modules"]:
-            command += ["-u", ",".join(resolved["update_modules"])]
+            command += self._module_update_arguments(resolved["update_modules"])
         settings = self.local.model_dump(mode="json", by_alias=True, exclude={"db_conn"})
         for field_name, field in type(self.local).model_fields.items():
             value = getattr(self.local, field_name)
@@ -2910,6 +2911,25 @@ with registry.cursor() as cr:
             local_module_paths=local_module_paths,
         )
 
+    def _module_update_arguments(self, modules: Sequence[str], config_path: Path = GENERATED_ODOO_CONFIG) -> list[str]:
+        update_hook = Path(__file__).with_name("odoo_update_hook.py").resolve()
+        if not update_hook.is_file():
+            message = f"Odoo module update hook is missing: {update_hook}"
+            raise OdooRestorerError(message)
+
+        configured = self.os_env.get("ODOO_PRE_UPGRADE_SCRIPTS")
+        if configured is None:
+            config = ConfigParser(interpolation=None)
+            if not config_path.exists():
+                override_path = self.os_env.get("ODOO_RC")
+                config_path = Path(override_path or "~/.odoorc").expanduser()
+                if not override_path and not config_path.is_file():
+                    config_path = config_path.with_name(".openerp_serverrc")
+            config.read(config_path, encoding="utf-8")
+            configured = config.get("options", "pre_upgrade_scripts", fallback="")
+        scripts = [str(update_hook), *(path.strip() for path in configured.split(",") if path.strip())]
+        return ["-u", ",".join(modules), "--pre-upgrade-scripts", ",".join(dict.fromkeys(scripts))]
+
     def _apply_module_updates(
         self,
         desired: Sequence[str],
@@ -2990,11 +3010,9 @@ with registry.cursor() as cr:
         if to_install:
             cmd_parts += ["-i", ",".join(to_install)]
         if to_update:
-            cmd_parts += ["-u", ",".join(to_update)]
-
-        generated_config_path = "/volumes/config/_generated.conf"
-        if Path(generated_config_path).exists():
-            cmd_parts += ["--config", generated_config_path]
+            cmd_parts.append(shlex.join(self._module_update_arguments(to_update)))
+        if GENERATED_ODOO_CONFIG.exists():
+            cmd_parts += ["--config", str(GENERATED_ODOO_CONFIG)]
 
         command = " ".join(cmd_parts)
         _logger.info("Installing: %s; Updating: %s", to_install or "none", to_update or "none")

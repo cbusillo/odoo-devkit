@@ -565,6 +565,7 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
 
         def fail_process(command: list[str], **_kwargs: Any) -> None:
             self.assertEqual(events, ["credentials", "preflight"])
+            assert "--pre-upgrade-scripts" in command
             raise subprocess.CalledProcessError(1, command)
 
         with (
@@ -713,14 +714,31 @@ class OdooDataWorkflowShellEnvironmentTests(unittest.TestCase):
                 connection.close.assert_called_once_with()
                 if installs or updates:
                     run_command.assert_called_once()
-                    command = run_command.call_args.args[0].split()
+                    command = shlex.split(run_command.call_args.args[0])
                     self.assertEqual("-i" in command, installs)
                     self.assertEqual("-u" in command, updates)
+                    assert ("--pre-upgrade-scripts" in command) == updates
                     for flag, expected in (("-i", installs), ("-u", updates)):
                         if expected:
                             self.assertEqual(command[command.index(flag) + 1], "cm_website")
                 else:
                     run_command.assert_not_called()
+
+    def test_module_update_keeps_configured_pre_upgrade_scripts(self) -> None:
+        runner = odoo_data_workflows.OdooDataWorkflowRunner(self._local_settings(), upstream=None, env_file=None)
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / "odoo.conf"
+            config_script = Path(directory) / "config script.py"
+            env_script = Path(directory) / "env script.py"
+            config.write_text(f"[options]\npre_upgrade_scripts = {config_script}\n")
+            runner.os_env.pop("ODOO_PRE_UPGRADE_SCRIPTS", None)
+            config_scripts = runner._module_update_arguments(["cm_website"], config)[-1].split(",")  # noqa: SLF001
+
+            runner.os_env["ODOO_PRE_UPGRADE_SCRIPTS"] = str(env_script)
+            environment_scripts = runner._module_update_arguments(["cm_website"], config)[-1].split(",")  # noqa: SLF001
+
+        assert config_scripts[1:] == [str(config_script)]
+        assert environment_scripts == [config_scripts[0], str(env_script)]
 
     def test_module_update_releases_metadata_connection_before_odoo_command(self) -> None:
         runner = odoo_data_workflows.OdooDataWorkflowRunner(self._local_settings(), upstream=None, env_file=None)
