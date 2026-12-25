@@ -82,7 +82,7 @@ def launchplane_protection(url: str, product: str, token: str) -> dict[str, Any]
     payload, _ = request_json(endpoint.netloc, f"{endpoint.path.rstrip('/')}/v1/artifacts/protected?{query}", token)
     if not isinstance(payload, dict):
         message = "Invalid Launchplane protection response"
-        raise ValueError(message)
+        raise TypeError(message)
     return payload
 
 
