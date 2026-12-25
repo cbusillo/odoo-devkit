@@ -21,7 +21,8 @@ def version_row(version_id: int, tags: list[str]) -> dict[str, object]:
 
 
 class CleanupTests(unittest.TestCase):
-    def test_all_tags_must_be_exact_closed_pull_request_build_tags(self) -> None:
+    @staticmethod
+    def test_all_tags_must_be_exact_closed_pull_request_build_tags() -> None:
         mixed_tags = [
             [tag(7), tag(8)],
             [tag(8), tag(7)],
@@ -102,10 +103,11 @@ class CleanupTests(unittest.TestCase):
             ):
                 with self.assertRaises((RuntimeError, ValueError, KeyError)):  # noqa: PT027
                     cleanup_ghcr.main()
-                assert request.call_count == 4
+                assert request.call_count == len(responses)
                 assert all(call.kwargs.get("method", "GET") == "GET" for call in request.call_args_list)
 
-    def test_report_never_deletes_and_uses_manifest_prefix_and_repository_package(self) -> None:
+    @staticmethod
+    def test_report_never_deletes_and_uses_manifest_prefix_and_repository_package() -> None:
         responses = [
             ({"owner": {"type": "Organization"}}, ""),
             ({"version_count": 1}, ""),
@@ -120,7 +122,7 @@ class CleanupTests(unittest.TestCase):
             patch.object(sys, "stdout", new_callable=StringIO) as report,
         ):
             cleanup_ghcr.main()
-        assert request.call_count == 4
+        assert request.call_count == len(responses)
         assert "/orgs/example/packages/container/product/versions?" in request.call_args.args[0]
         assert all(call.kwargs.get("method", "GET") == "GET" for call in request.call_args_list)
         assert "Deleted versions: 0" in report.getvalue()
@@ -165,9 +167,9 @@ class CleanupTests(unittest.TestCase):
             patch.object(cleanup_ghcr, "launchplane_protection", return_value=protected),
             patch.object(cleanup_ghcr, "github_request", side_effect=responses) as request,
             patch.object(sys, "stdout", new_callable=StringIO) as report,
+            self.assertRaisesRegex(RuntimeError, "delete refused"),  # noqa: PT027
         ):
-            with self.assertRaisesRegex(RuntimeError, "delete refused"):  # noqa: PT027
-                cleanup_ghcr.main()
+            cleanup_ghcr.main()
         writes = [call for call in request.call_args_list if call.kwargs.get("method") == "DELETE"]
         assert [call.args[0].rsplit("/", 1)[-1] for call in writes] == ["702", "703"]
         assert all(call.args[1] == "delete-token" for call in writes)

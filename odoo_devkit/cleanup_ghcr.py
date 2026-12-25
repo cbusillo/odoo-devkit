@@ -70,7 +70,7 @@ def github_request(path: str, token: str, *, method: str = "GET") -> tuple[Any, 
     return request_json("api.github.com", path, token, method=method)
 
 
-def launchplane_protection(url: str, product: str, token: str) -> Any:
+def launchplane_protection(url: str, product: str, token: str) -> dict[str, Any]:
     endpoint = urlsplit(url)
     if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
         msg = "Expected an HTTPS Launchplane URL without credentials"
@@ -80,6 +80,9 @@ def launchplane_protection(url: str, product: str, token: str) -> Any:
         raise ValueError(msg)
     query = urlencode({"product": product})
     payload, _ = request_json(endpoint.netloc, f"{endpoint.path.rstrip('/')}/v1/artifacts/protected?{query}", token)
+    if not isinstance(payload, dict):
+        message = "Invalid Launchplane protection response"
+        raise ValueError(message)
     return payload
 
 
