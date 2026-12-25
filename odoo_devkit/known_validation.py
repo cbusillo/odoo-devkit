@@ -1,10 +1,10 @@
 import http.client
 import json
 import os
-import sys
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 FULL_VALIDATION_STEP = "Run full addon validation"
 MAX_SAME_TREE_COMMITS = 6
@@ -14,7 +14,7 @@ NULL_SHA = "0" * 40
 Transport = Callable[[str], object]
 
 
-class UnsureLookup(Exception):
+class UnsureLookupError(Exception):
     pass
 
 
@@ -78,11 +78,13 @@ def _changed_paths(transport: Transport, repository: str, base: str, head: str, 
 def _commit(transport: Transport, repository: str, sha: str) -> tuple[str, list[str]]:
     payload = transport(f"/repos/{repository}/git/commits/{sha}")
     if not isinstance(payload, dict):
-        raise UnsureLookup(f"commit {sha} unreadable")
+        message = f"commit {sha} unreadable"
+        raise UnsureLookupError(message)
     tree = payload.get("tree", {}).get("sha") if isinstance(payload.get("tree"), dict) else None
     parents = payload.get("parents")
     if not isinstance(tree, str) or not isinstance(parents, list):
-        raise UnsureLookup(f"commit {sha} unreadable")
+        message = f"commit {sha} unreadable"
+        raise UnsureLookupError(message)
     return tree, [parent["sha"] for parent in parents if isinstance(parent, dict) and isinstance(parent.get("sha"), str)]
 
 
@@ -105,19 +107,22 @@ def _same_tree_commits(transport: Transport, repository: str, head: str) -> Iter
 def _validation_passed(transport: Transport, repository: str, job_name: str, sha: str, current_run: str) -> bool:
     runs = transport(f"/repos/{repository}/actions/workflows/build.yml/runs?head_sha={sha}&per_page=50")
     if not isinstance(runs, dict) or not isinstance(runs.get("workflow_runs"), list):
-        raise UnsureLookup(f"runs for {sha} unreadable")
+        message = f"runs for {sha} unreadable"
+        raise UnsureLookupError(message)
     for run in runs["workflow_runs"]:
         if (
             not isinstance(run, dict)
             or str(run.get("id")) == current_run
             or run.get("head_sha") != sha
             or run.get("event") not in {"push", "pull_request"}
-            or (run.get("head_repository") or {}).get("full_name") != repository
+            or not isinstance(run.get("head_repository"), dict)
+            or run["head_repository"].get("full_name") != repository
         ):
             continue
         jobs = transport(f"/repos/{repository}/actions/runs/{run['id']}/jobs?filter=all&per_page=100")
         if not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
-            raise UnsureLookup(f"jobs for run {run['id']} unreadable")
+            message = f"jobs for run {run['id']} unreadable"
+            raise UnsureLookupError(message)
         if any(_full_validation_passed(job, job_name) for job in jobs["jobs"]):
             return True
     return False
@@ -145,13 +150,13 @@ def decide(
     try:
         for sha in _same_tree_commits(transport, repository, head):
             if _validation_passed(transport, repository, job_name, sha, current_run):
-                return Decision(True, f"skipped: already validated at {sha}")
+                return Decision(known=True, reason=f"skipped: already validated at {sha}")
         paths = _changed_paths(transport, repository, base, head, base_may_diverge=base_may_diverge)
-    except (UnsureLookup, KeyError, TypeError, ValueError) as error:
-        return Decision(False, f"runs: lookup unsure ({error})")
+    except (UnsureLookupError, KeyError, TypeError, ValueError) as error:
+        return Decision(known=False, reason=f"runs: lookup unsure ({error})")
     if paths is not None and all(is_outside_addon_validation(path) for path in paths):
-        return Decision(True, f"skipped: only paths outside addon validation changed since {base} ({len(paths)} files)")
-    return Decision(False, "runs: no passed validation for this tree and addon inputs may have changed")
+        return Decision(known=True, reason=f"skipped: only paths outside addon validation changed since {base} ({len(paths)} files)")
+    return Decision(known=False, reason="runs: no passed validation for this tree and addon inputs may have changed")
 
 
 def github_transport(api_url: str, token: str) -> Transport:
@@ -168,7 +173,8 @@ def github_transport(api_url: str, token: str) -> Transport:
             with urllib.request.urlopen(request, timeout=30) as response:
                 return json.load(response)
         except (OSError, http.client.HTTPException, ValueError) as error:
-            raise UnsureLookup(f"{path}: {error}") from error
+            message = f"{path}: {error}"
+            raise UnsureLookupError(message) from error
 
     return get
 
@@ -184,11 +190,10 @@ def main() -> int:
         current_run=environment.get("GITHUB_RUN_ID", ""),
         base_may_diverge=environment.get("GITHUB_EVENT_NAME") == "pull_request",
     )
-    with open(environment["GITHUB_OUTPUT"], "a") as output:
+    with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"known={'true' if decision.known else 'false'}\n")
-    with open(environment["GITHUB_STEP_SUMMARY"], "a") as summary:
+    with Path(environment["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(f"Addon validation {decision.reason}\n")
-    print(f"Addon validation {decision.reason}", file=sys.stderr)
     return 0
 
 

@@ -2,7 +2,7 @@ import http.client
 import unittest
 from unittest import mock
 
-from odoo_devkit.known_validation import FULL_VALIDATION_STEP, Decision, UnsureLookup, decide, github_transport
+from odoo_devkit.known_validation import FULL_VALIDATION_STEP, Decision, UnsureLookupError, decide, github_transport
 
 REPOSITORY = "owner/tenant"
 JOB_NAME = "tenant-addon-check"
@@ -11,17 +11,17 @@ JOB_NAME = "tenant-addon-check"
 class FakeGitHub:
     def __init__(self) -> None:
         self.commits: dict[str, tuple[str, list[str]]] = {}
-        self.jobs_by_commit: dict[str, list[tuple[int, str]]] = {}
+        self.jobs_by_commit: dict[str, list[tuple[int, str | None]]] = {}
         self.compare: dict[str, object] = {}
         self.broken: set[str] = set()
-        self.head_repo = REPOSITORY
+        self.head_repo: object = {"full_name": REPOSITORY}
         self.event = "pull_request"
         self.step_conclusion = "success"
 
     def commit(self, sha: str, tree: str, *parents: str) -> None:
         self.commits[sha] = (tree, list(parents))
 
-    def validation(self, sha: str, conclusion: str, run_id: int = 1) -> None:
+    def validation(self, sha: str, conclusion: str | None, run_id: int = 1) -> None:
         self.jobs_by_commit.setdefault(sha, []).append((run_id, conclusion))
 
     def changed(self, *paths: str, renamed_from: str | None = None) -> None:
@@ -32,22 +32,22 @@ class FakeGitHub:
 
     def __call__(self, path: str) -> object:
         if any(fragment in path for fragment in self.broken):
-            raise UnsureLookup(path)
+            raise UnsureLookupError(path)
         if "/git/commits/" in path:
             sha = path.rsplit("/", 1)[1]
             tree, parents = self.commits[sha]
             return {"tree": {"sha": tree}, "parents": [{"sha": parent} for parent in parents]}
         if "/runs?head_sha=" in path:
-            sha = path.split("head_sha=")[1].split("&")[0]
+            sha = path.partition("head_sha=")[2].partition("&")[0]
             runs = {run_id for run_id, _ in self.jobs_by_commit.get(sha, [])}
             return {
                 "workflow_runs": [
-                    {"id": run_id, "head_sha": sha, "head_repository": {"full_name": self.head_repo}, "event": self.event}
+                    {"id": run_id, "head_sha": sha, "head_repository": self.head_repo, "event": self.event}
                     for run_id in sorted(runs)
                 ]
             }
         if "/jobs?" in path:
-            run_id = int(path.split("/runs/")[1].split("/")[0])
+            run_id = int(path.partition("/runs/")[2].partition("/")[0])
             return {
                 "jobs": [
                     {
@@ -62,10 +62,13 @@ class FakeGitHub:
             }
         if "/compare/" in path:
             return self.compare
-        raise AssertionError(f"unexpected read {path}")
+        message = f"unexpected read {path}"
+        raise AssertionError(message)
 
 
-def run_decision(github: FakeGitHub, head: str, base: str = "base", current_run: str = "999", pull_request: bool = True) -> Decision:
+def run_decision(
+    github: FakeGitHub, head: str, base: str = "base", current_run: str = "999", *, pull_request: bool = True
+) -> Decision:
     return decide(
         github,
         repository=REPOSITORY,
@@ -120,8 +123,10 @@ class KnownValidationTests(unittest.TestCase):
 
     def test_fork_runs_never_count_as_proof(self) -> None:
         self.github.validation("pr-head", "success")
-        self.github.head_repo = "contributor/tenant"
-        self.assertFalse(run_decision(self.github, "main-merge").known)
+        for head_repo in ({"full_name": "contributor/tenant"}, "invalid", None):
+            with self.subTest(head_repo=head_repo):
+                self.github.head_repo = head_repo
+                self.assertFalse(run_decision(self.github, "main-merge").known)
 
     def test_dispatch_never_counts_as_proof(self) -> None:
         self.github.validation("pr-head", "success")
@@ -194,7 +199,7 @@ class KnownValidationTests(unittest.TestCase):
         self.assertFalse(run_decision(self.github, "pr-head").known)
 
     def test_unknown_change_set_runs_validation(self) -> None:
-        cases = {
+        cases: dict[str, tuple[str, dict[str, object]]] = {
             "new branch": ("0" * 40, {"status": "ahead", "files": [{"filename": "docs/a.md"}]}),
             "truncated": ("base", {"status": "ahead", "files": [{"filename": f"docs/{n}.md"} for n in range(300)]}),
             "unrelated": ("base", {"status": "behind", "files": [{"filename": "docs/a.md"}]}),

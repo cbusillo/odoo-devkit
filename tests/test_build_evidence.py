@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,3 +50,24 @@ class BuildEvidenceTests(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "exact current default-branch"):
                 prepare_plan(self.path, **(valid | wrong))
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), self.manifest)
+
+
+class BuildCredentialTests(unittest.TestCase):
+    def test_dispatch_and_train_push_cannot_use_publish_mode(self) -> None:
+        script = Path(__file__).resolve().parents[1] / ".github/actions/build-artifact/build.sh"
+        for event, ref in (("workflow_dispatch", "refs/heads/main"), ("push", "refs/heads/launchplane/train/candidate")):
+            with self.subTest(event=event, ref=ref):
+                environment = {
+                    **os.environ,
+                    "MODE": "publish",
+                    "GITHUB_EVENT_NAME": event,
+                    "GITHUB_REF": ref,
+                    "DEFAULT_BRANCH": "main",
+                    "SOURCE_GITHUB_TOKEN": "fixture-source-secret",
+                    "GHCR_TOKEN": "fixture-publish-secret",
+                }
+                result = subprocess.run(["bash", str(script)], env=environment, capture_output=True, text=True, check=False)
+                self.assertIn("not permitted for the source event", result.stderr)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn(environment["SOURCE_GITHUB_TOKEN"], result.stdout + result.stderr)
+                self.assertNotIn(environment["GHCR_TOKEN"], result.stdout + result.stderr)

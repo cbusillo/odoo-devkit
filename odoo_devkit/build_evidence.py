@@ -8,7 +8,8 @@ from odoo_devkit.artifact_provenance import load_examined_input_plan
 
 def prepare_plan(path: Path, *, plan_json: str, event: str, ref: str, default_branch: str, source: str, expected: str) -> None:
     if event != "workflow_dispatch" or ref != f"refs/heads/{default_branch}" or source != expected:
-        raise ValueError("Preparation requires a manual run at the exact current default-branch commit")
+        message = "Preparation requires a manual run at the exact current default-branch commit"
+        raise ValueError(message)
     path.write_text(plan_json, encoding="utf-8")
     plan = load_examined_input_plan(path)
     path.write_text(json.dumps(plan, sort_keys=True) + "\n", encoding="utf-8")
@@ -17,12 +18,14 @@ def prepare_plan(path: Path, *, plan_json: str, event: str, ref: str, default_br
 def report_manifest(path: Path, *, source: str, install_roots: list[str]) -> dict[str, str]:
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if manifest["source_commit"] != source:
-        raise ValueError("Manifest source commit does not match the build")
+        message = "Manifest source commit does not match the build"
+        raise ValueError(message)
     if install_roots:
         examined = {item["name"] for item in manifest["release_compatibility"]["modules"]}
         missing = set(install_roots) - examined
         if missing:
-            raise ValueError(f"Install roots absent from the examined image: {', '.join(sorted(missing))}")
+            message = f"Install roots absent from the examined image: {', '.join(sorted(missing))}"
+            raise ValueError(message)
         manifest["odoo_install_modules"] = list(dict.fromkeys([*manifest["odoo_install_modules"], *install_roots]))
         path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     image = manifest["image"]
@@ -57,7 +60,8 @@ def main() -> None:
                 summary.write("| Field | Value |\n| --- | --- |\n")
                 summary.writelines(f"| {key} | `{value}` |\n" for key, value in outputs.items())
         case _:
-            raise SystemExit("Expected prepare or report")
+            message = "Expected prepare or report"
+            raise SystemExit(message)
 
 
 if __name__ == "__main__":

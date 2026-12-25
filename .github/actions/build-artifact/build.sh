@@ -3,17 +3,30 @@ set -euo pipefail
 
 case "$MODE:$GITHUB_EVENT_NAME:$GITHUB_REF" in
     candidate:push:refs/heads/launchplane/train/*)
-        : "${GHCR_READ_TOKEN:?Candidate Build requires registry read access}"
+        if [[ -z "${GHCR_READ_TOKEN//[[:space:]]/}" ]]; then
+            echo 'Candidate Build requires registry read access.' >&2
+            exit 1
+        fi
         ;;
     publish:pull_request:*|publish:push:"refs/heads/$DEFAULT_BRANCH")
-        : "${GHCR_TOKEN:?Publishing Build requires registry publishing access}"
+        if [[ -z "${GHCR_TOKEN//[[:space:]]/}" ]]; then
+            echo 'Publishing Build requires registry publishing access.' >&2
+            exit 1
+        fi
         ;;
     *)
         echo 'This Build mode is not permitted for the source event.' >&2
         exit 1
         ;;
 esac
-: "${SOURCE_GITHUB_TOKEN:?Trusted Build requires private source input}"
+if [[ -z "${SOURCE_GITHUB_TOKEN//[[:space:]]/}" ]]; then
+    echo 'Trusted Build requires private source input.' >&2
+    exit 1
+fi
+if [ "$(git rev-parse HEAD)" != "$SOURCE_COMMIT" ]; then
+    echo 'The tenant checkout does not match the Build source commit.' >&2
+    exit 1
+fi
 
 CONTEXT_NAME=$(uv run --no-project --python 3.13 python -c 'import tomllib; print(tomllib.load(open("workspace.toml", "rb"))["runtime"]["context"])')
 export CONTEXT_NAME
@@ -31,7 +44,8 @@ export ODOO_DEVKIT_RUNTIME_ENVIRONMENT_JSON
 runtime=(uv --directory ../odoo-devkit run --locked platform runtime)
 options=(--manifest "$PWD/workspace.toml" --instance artifact --platform linux/amd64)
 if [ "$MODE" = candidate ]; then
-    "${runtime[@]}" check-artifact "${options[@]}" --devkit-commit "$(git -C ../odoo-devkit rev-parse HEAD)" \
+    devkit_commit=$(uv run --no-project --python 3.13 python -c 'import tomllib; print(tomllib.load(open("workspace.toml", "rb"))["repos"]["devkit"]["ref"])')
+    "${runtime[@]}" check-artifact "${options[@]}" --devkit-commit "$devkit_commit" \
         --output-file "$RUNNER_TEMP/candidate-build-check.json"
     exit 0
 fi
