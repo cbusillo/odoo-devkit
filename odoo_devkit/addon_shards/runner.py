@@ -103,6 +103,7 @@ class ParallelRun:
                     code = processes[part].poll()
                     if code is not None:
                         if code:
+                            print((EVIDENCE / f"{part}.log").read_text(), flush=True)
                             raise ValueError(f"Addon worker {part} exited {code}")
                         results[part] = self.validate(part)
                         pending.remove(part)

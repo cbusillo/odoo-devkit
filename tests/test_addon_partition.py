@@ -103,6 +103,27 @@ class AddonPartitionTests(unittest.TestCase):
                 (group.parent / "memory.current").write_text(str(12 * 1024**3))
                 assert worker_capacity(proc, cgroups) == 1
 
+    @staticmethod
+    def test_hybrid_controller_limits_override_the_unified_process_path() -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            proc, cgroups = root / "proc", root / "cgroups"
+            (proc / "self").mkdir(parents=True)
+            (proc / "self/cgroup").write_text("0::/job\n4:cpu,cpuacct:/job\n5:memory:/job\n")
+            (proc / "meminfo").write_text("MemAvailable:   16777216 kB\n")
+            cpu, memory = cgroups / "cpu/job", cgroups / "memory/job"
+            cpu.mkdir(parents=True)
+            memory.mkdir(parents=True)
+            (cpu / "cpu.cfs_quota_us").write_text("400000")
+            (cpu / "cpu.cfs_period_us").write_text("100000")
+            (memory / "memory.limit_in_bytes").write_text(str(8 * 1024**3))
+            (memory / "memory.usage_in_bytes").write_text(str(4 * 1024**3))
+            (memory / "memory.stat").write_text(f"total_inactive_file {2 * 1024**3}\n")
+            with patch.object(os, "sched_getaffinity", return_value=set(range(56)), create=True):
+                assert worker_capacity(proc, cgroups) == 2
+                (memory / "memory.stat").unlink()
+                assert worker_capacity(proc, cgroups) == 1
+
     def test_prior_worker_log_moves_a_slow_class_to_its_own_worker(self) -> None:
         logger = "odoo.addons.example.tests"
         lines = [

@@ -22,7 +22,6 @@ from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Literal, TextIO, TypedDict
 
-from .addon_shards.history import read_timing_history
 from .addon_shards.inventory import NATIVE_SUMMARY
 from .addon_shards.resources import MAX_WORKERS, worker_capacity
 from .artifact_inputs import effective_artifact_input_sources, load_artifact_inputs_definition
@@ -655,6 +654,8 @@ def run_tests(
         create_resource(test_command)
         copy_test_inputs(inputs, test_container, output)
         if parallel:
+            from .addon_shards.history import read_timing_history
+
             stage_parallel_tests(test_container, output, read_timing_history(owned_addons, version))
         exit_code = 1
         with (output / "odoo.log").open("w", encoding="utf-8") as log_file:

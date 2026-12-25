@@ -302,6 +302,26 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 with self.assertRaisesRegex(ValueError, "Odoo did not install required addons: native_startup"):
                     run_fixture(root / "missing-module")
 
+    @staticmethod
+    def test_staging_transfers_the_jobs_capacity_and_worker_modules() -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "results"
+
+            def check_bundle(args: list[str]) -> None:
+                scripts = Path(args[2])
+                settings = json.loads((scripts / "settings.json").read_text())
+                assert settings["capacity"] == capacity
+                assert (scripts / "addon_shards/resources.py").is_file()
+
+            capacity = 2
+            with (
+                patch.object(addon_ci.sys, "platform", "linux"),
+                patch.object(addon_ci, "worker_capacity", return_value=capacity),
+                patch.object(addon_ci, "command", side_effect=check_bundle) as copy,
+            ):
+                addon_ci.stage_parallel_tests("fixture", output, {})
+            copy.assert_called_once()
+
     def test_no_addons_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temporary, self.assertRaises(ValueError):
             discover_addons(Path(temporary))
@@ -398,7 +418,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 patch.object(addon_ci, "command", side_effect=docker_command),
                 patch.object(addon_ci, "copy_test_inputs"),
                 patch.object(addon_ci, "stage_parallel_tests"),
-                patch.object(addon_ci, "read_timing_history", return_value={}),
+                patch("odoo_devkit.addon_shards.history.read_timing_history", return_value={}),
                 patch.object(subprocess, "run", side_effect=run_process),
             ):
                 for devkit_checks in (True, False):
