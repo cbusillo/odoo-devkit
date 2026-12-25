@@ -7,7 +7,6 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from ._addon_worker_proof import prove_addon_workers
 from .base_python import DEFAULT_ODOO_PLATFORM
 from .build_ide import prepare_build_ide
 from .dependency_workspace import inspect_dependency_workspace, normalize_dependency_workspace, prepare_dependency_workspace
@@ -452,8 +451,6 @@ def _handle_runtime_check_artifact(arguments: argparse.Namespace) -> None:
             platforms=tuple(arguments.platform or ()),
         )
     )
-    if arguments.output_file is not None:
-        prove_addon_workers(manifest, arguments.output_file)
     print(json.dumps(payload, indent=2, sort_keys=True))
 
 
