@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote
 
 PAGE_SIZE = 100
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
@@ -44,8 +44,8 @@ def candidates(versions: list[Version], closed: set[int], prefix: str) -> list[V
     ]
 
 
-def request_json(host: str, path: str, token: str, *, method: str = "GET") -> tuple[Any, str]:
-    connection = http.client.HTTPSConnection(host, timeout=30)
+def github_request(path: str, token: str, *, method: str = "GET") -> tuple[Any, str]:
+    connection = http.client.HTTPSConnection("api.github.com", timeout=30)
     try:
         connection.request(
             method,
@@ -59,39 +59,21 @@ def request_json(host: str, path: str, token: str, *, method: str = "GET") -> tu
         )
         response = connection.getresponse()
         if response.status != (200 if method == "GET" else 204):
-            msg = f"HTTP {response.status} for {method} {host}{path}"
+            msg = f"GitHub API {response.status} for {method} {path}"
             raise RuntimeError(msg)
         return (json.load(response), response.getheader("Link", "")) if method == "GET" else (None, "")
     finally:
         connection.close()
 
 
-def github_request(path: str, token: str, *, method: str = "GET") -> tuple[Any, str]:
-    return request_json("api.github.com", path, token, method=method)
-
-
-def launchplane_protection(url: str, product: str, token: str) -> dict[str, Any]:
-    endpoint = urlsplit(url)
-    if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
-        msg = "Expected an HTTPS Launchplane URL without credentials"
-        raise ValueError(msg)
-    if endpoint.query or endpoint.fragment:
-        msg = "Expected a Launchplane base URL"
-        raise ValueError(msg)
-    query = urlencode({"product": product})
-    payload, _ = request_json(endpoint.netloc, f"{endpoint.path.rstrip('/')}/v1/artifacts/protected?{query}", token)
-    if not isinstance(payload, dict):
-        message = "Invalid Launchplane protection response"
-        raise TypeError(message)
-    return payload
-
-
 def pages(path: str, token: str) -> Iterator[dict[str, Any]]:
     separator = "&" if "?" in path else "?"
     seen: set[int] = set()
+    expects_items = False
     for page in range(1, 10_001):
         batch, links = github_request(f"{path}{separator}per_page={PAGE_SIZE}&page={page}", token)
-        if not isinstance(batch, list) or len(batch) > PAGE_SIZE or (not batch and 'rel="next"' in links):
+        has_next = 'rel="next"' in links
+        if not isinstance(batch, list) or len(batch) > PAGE_SIZE or (not batch and (expects_items or has_next)):
             msg = "Invalid GitHub inventory page"
             raise ValueError(msg)
         for row in batch:
@@ -100,7 +82,8 @@ def pages(path: str, token: str) -> Iterator[dict[str, Any]]:
                 raise ValueError(msg)
             seen.add(row["id"])
             yield row
-        if 'rel="next"' not in links and len(batch) < PAGE_SIZE:
+        expects_items = has_next
+        if not has_next and len(batch) < PAGE_SIZE:
             return
     msg = "GitHub inventory did not end"
     raise ValueError(msg)
@@ -117,53 +100,11 @@ def closed_numbers(pulls: Iterable[dict[str, Any]]) -> set[int]:
     return numbers
 
 
-def protected_versions(payload: dict[str, Any], image: str, product: str, versions: list[Version]) -> set[str]:
-    inventory = payload["protected_artifacts"]
-    if (
-        payload["status"] != "ok"
-        or inventory["schema_version"] != 1
-        or inventory["context"] != ""
-        or inventory["product"] != product
-        or inventory["warnings"] != []
-    ):
-        msg = "Expected a complete, warning-free product protection inventory"
-        raise ValueError(msg)
-    references: set[str] = set()
-    for field in ("artifact_ids", "image_references", "image_digests"):
-        values = inventory[field]
-        if not isinstance(values, list) or any(not isinstance(value, str) or not value for value in values):
-            msg = "Incomplete Launchplane protection inventory"
-            raise ValueError(msg)
-        references.update(values)
-    if not any(reference.startswith((f"{image}@", f"{image}:")) for reference in references):
-        msg = "Protection inventory has no references for the registry package"
-        raise ValueError(msg)
-    references.update(
-        reference.rsplit("@", 1)[-1] for reference in tuple(references) if reference.startswith(f"{image}:") and "@" in reference
-    )
-    known_references = set().union(*(image_references(image, version) for version in versions))
-    for reference in references:
-        if reference.startswith(f"{image}:") and "@" not in reference and reference not in known_references:
-            msg = "Protected image tag absent from the registry inventory"
-            raise ValueError(msg)
-    return references
-
-
-def image_references(image: str, version: Version) -> set[str]:
-    return {version.digest, f"{image}@{version.digest}", *(f"{image}:{tag}" for tag in version.tags)}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Report GHCR cleanup candidates for the checked-out product")
-    parser.add_argument("--launchplane-url", help="Launchplane service base URL for a live protection read")
-    parser.add_argument("--product", help="Launchplane product selector for the protection response")
-    parser.add_argument("--delete", action="store_true", help="Delete candidates outside the supplied protection inventory")
+    parser.add_argument("--delete", action="store_true", help="Delete versions whose tags all belong to closed PR builds")
     args = parser.parse_args()
-    if bool(args.launchplane_url) != bool(args.product):
-        parser.error("--launchplane-url and --product must be used together")
-    if args.delete and not args.launchplane_url:
-        parser.error("--delete requires a live Launchplane protection read")
-    delete_token = os.environ.get("GITHUB_DELETE_TOKEN", "")
+    delete_token = os.environ.get("GITHUB_DELETE_TOKEN", "") if args.delete else ""
     if args.delete and not delete_token.strip():
         parser.error("--delete requires GITHUB_DELETE_TOKEN")
     token = os.environ["GITHUB_TOKEN"]
@@ -178,15 +119,12 @@ def main() -> None:
     package_info, _ = github_request(package_path, token)
     closed = closed_numbers(pages(f"/repos/{repository}/pulls?state=closed", token))
     versions = [Version.from_api(row) for row in pages(versions_path, token)]
-    if package_info["version_count"] != len(versions):
+    version_count = package_info["version_count"]
+    if type(version_count) is not int or version_count != len(versions):
         msg = "GHCR version count changed or inventory was incomplete"
         raise ValueError(msg)
     image = f"ghcr.io/{owner}/{package}"
     selected = candidates(versions, closed, context)
-    if args.launchplane_url:
-        payload = launchplane_protection(args.launchplane_url, args.product, os.environ["LAUNCHPLANE_READ_TOKEN"])
-        protected = protected_versions(payload, image, args.product, versions)
-        selected = [version for version in selected if protected.isdisjoint(image_references(image, version))]
     if args.delete:
         for version in selected:
             github_request(f"{versions_path}/{version.id}", delete_token, method="DELETE")

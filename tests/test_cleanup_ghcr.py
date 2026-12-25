@@ -9,7 +9,6 @@ from odoo_devkit import cleanup_ghcr
 
 DIGEST = "sha256:" + "a" * 64
 COMMIT = "b" * 40
-IMAGE = "ghcr.io/example/product"
 
 
 def tag(number: int) -> str:
@@ -37,29 +36,6 @@ class CleanupTests(unittest.TestCase):
         versions = [cleanup_ghcr.Version(index, DIGEST, tuple(tags)) for index, tags in enumerate(selected_tags + mixed_tags)]
         assert cleanup_ghcr.candidates(versions, {7, 9}, "example") == versions[:2]
 
-    def test_protection_includes_digest_and_preview_reference(self) -> None:
-        versions = [cleanup_ghcr.Version(1, DIGEST, (tag(7),))]
-        inventory = {
-            "schema_version": 1,
-            "product": "example",
-            "context": "",
-            "warnings": [],
-            "artifact_ids": [f"{IMAGE}@{DIGEST}"],
-            "image_references": [f"{IMAGE}:{tag(7)}"],
-            "image_digests": [],
-        }
-        payload = {"status": "ok", "protected_artifacts": inventory}
-        references = cleanup_ghcr.protected_versions(payload, IMAGE, "example", versions)
-        assert references & cleanup_ghcr.image_references(IMAGE, versions[0]) == {
-            f"{IMAGE}@{DIGEST}",
-            f"{IMAGE}:{tag(7)}",
-        }
-        with self.assertRaisesRegex(ValueError, "no references"):  # noqa: PT027
-            cleanup_ghcr.protected_versions(payload, "ghcr.io/example/other", "example", versions)
-        inventory["warnings"] = ["A preview could not be read"]
-        with self.assertRaisesRegex(ValueError, "warning-free"):  # noqa: PT027
-            cleanup_ghcr.protected_versions(payload, IMAGE, "example", versions)
-
     def test_reads_later_pages_and_rejects_repeated_or_invalid_rows(self) -> None:
         first = [{"id": number} for number in range(cleanup_ghcr.PAGE_SIZE)]
         last = {"id": cleanup_ghcr.PAGE_SIZE + 1}
@@ -75,16 +51,22 @@ class CleanupTests(unittest.TestCase):
                     with self.assertRaises(ValueError):  # noqa: PT027
                         list(cleanup_ghcr.pages("/inventory", "read-token"))
 
-    def test_a_failed_or_incomplete_read_sends_no_delete(self) -> None:
-        for final_read in (RuntimeError("API read failed"), ([], ""), ([{"id": 7, "name": DIGEST}], "")):
+    def test_delete_sends_no_delete_after_failed_or_incomplete_inventory(self) -> None:
+        eligible_version = version_row(700, [tag(7)])
+        for final_reads in (
+            [([eligible_version], 'rel="next"'), RuntimeError("API read failed")],
+            [([eligible_version], 'rel="next"'), ([], "")],
+            [([eligible_version], "")],
+            [([eligible_version, {"id": 701, "name": DIGEST}], "")],
+        ):
             responses = [
                 ({"owner": {"type": "User"}}, ""),
-                ({"version_count": 1}, ""),
+                ({"version_count": 2}, ""),
                 ([{"id": 70, "number": 7, "state": "closed"}], ""),
-                final_read,
+                *final_reads,
             ]
             with (
-                self.subTest(final_read=final_read),
+                self.subTest(final_reads=final_reads),
                 patch.dict(
                     os.environ,
                     {
@@ -93,11 +75,7 @@ class CleanupTests(unittest.TestCase):
                         "GITHUB_DELETE_TOKEN": "delete-token",
                     },
                 ),
-                patch.object(
-                    sys,
-                    "argv",
-                    ["cleanup_ghcr", "--delete", "--product", "example", "--launchplane-url", "https://launchplane.example"],
-                ),
+                patch.object(sys, "argv", ["cleanup_ghcr", "--delete"]),
                 patch.object(Path, "read_text", return_value='[runtime]\ncontext = "example"'),
                 patch.object(cleanup_ghcr, "github_request", side_effect=responses) as request,
             ):
@@ -128,27 +106,15 @@ class CleanupTests(unittest.TestCase):
         assert "Deleted versions: 0" in report.getvalue()
         assert f"700 {DIGEST} ({tag(7)})" in report.getvalue()
 
-    def test_delete_skips_protected_versions_and_reports_success_before_a_refusal(self) -> None:
+    def test_delete_keeps_versions_tagged_both_main_and_pr_and_logs_deletions(self) -> None:
         responses = [
             ({"owner": {"type": "User"}}, ""),
             ({"version_count": 3}, ""),
             ([{"id": 70, "number": 7, "state": "closed"}], ""),
-            ([version_row(701, [f"example-main-{COMMIT}"]), version_row(702, [tag(7)]), version_row(703, [tag(7)])], ""),
+            ([version_row(701, [f"example-main-{COMMIT}", tag(7)]), version_row(702, [tag(7)]), version_row(703, [tag(7)])], ""),
             (None, ""),
             RuntimeError("delete refused"),
         ]
-        protected = {
-            "status": "ok",
-            "protected_artifacts": {
-                "schema_version": 1,
-                "product": "example",
-                "context": "",
-                "warnings": [],
-                "artifact_ids": [],
-                "image_references": [f"{IMAGE}:example-main-{COMMIT}"],
-                "image_digests": [],
-            },
-        }
         with (
             patch.dict(
                 os.environ,
@@ -156,15 +122,11 @@ class CleanupTests(unittest.TestCase):
                     "GITHUB_REPOSITORY": "example/product",
                     "GITHUB_TOKEN": "read-token",
                     "GITHUB_DELETE_TOKEN": "delete-token",
-                    "LAUNCHPLANE_READ_TOKEN": "protection-token",
                 },
                 clear=True,
             ),
-            patch.object(
-                sys, "argv", ["cleanup_ghcr", "--delete", "--product", "example", "--launchplane-url", "https://launchplane.example"]
-            ),
+            patch.object(sys, "argv", ["cleanup_ghcr", "--delete"]),
             patch.object(Path, "read_text", return_value='[runtime]\ncontext = "example"'),
-            patch.object(cleanup_ghcr, "launchplane_protection", return_value=protected),
             patch.object(cleanup_ghcr, "github_request", side_effect=responses) as request,
             patch.object(sys, "stdout", new_callable=StringIO) as report,
             self.assertRaisesRegex(RuntimeError, "delete refused"),  # noqa: PT027

@@ -1,6 +1,13 @@
 ---
-name: Report GHCR cleanup candidates
-description: Report image versions with only closed pull request build tags.
+name: Clean up GHCR images
+description: Report or delete image versions tagged only for closed PR builds.
+inputs:
+  delete:
+    description: Delete eligible versions. Defaults to a report.
+    default: 'false'
+  delete-token:
+    description: Package deletion credential for delete mode.
+    default: ''
 runs:
   using: composite
   steps:
@@ -8,8 +15,17 @@ runs:
       with:
         python-version: '3.13'
     - name: Report cleanup candidates
+      if: inputs.delete != 'true'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
         GITHUB_TOKEN: ${{ github.token }}
       run: python "$ACTION_PATH/../../../odoo_devkit/cleanup_ghcr.py"
+    - name: Delete eligible versions
+      if: inputs.delete == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GITHUB_TOKEN: ${{ github.token }}
+        GITHUB_DELETE_TOKEN: ${{ inputs.delete-token }}
+      run: python "$ACTION_PATH/../../../odoo_devkit/cleanup_ghcr.py" --delete

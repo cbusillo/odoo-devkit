@@ -197,7 +197,7 @@ Adopting the image build also requires carrying its runtime instance and token
 policy. Keep TK's addon tests and workspace checks in its CI workflow and
 preserve the check name attached to its merge-train build.
 
-## Shared security jobs and registry reports
+## Shared security jobs and registry cleanup
 
 Pin the Devkit composite actions by full commit SHA. Keep event filters,
 runners, job names, permissions and prerequisite jobs in the product. The
@@ -205,12 +205,13 @@ ShellCheck command comes from the product's `.qualityGate.security.shellLint`
 in `.github/github.json`. Enable the Launchplane SHA check in
 `security-workflow-lint` where the product uses Launchplane actions or workflows.
 
-The `cleanup-ghcr` action reports against the caller's GHCR package using
-`[runtime].context` from `workspace.toml`. It reads all versions and closed
-pull requests before reporting. A candidate must carry at least one tag,
-and each tag must exactly match that product's full-SHA PR build form and
-name a closed PR. The action uses the workflow token for reads and does
-not expose deletion. A report alone does not establish that a candidate
-is safe to remove. The CLI's delete mode reads the protection inventory from Launchplane in the same run and requires
-a separately supplied deletion credential. The product's package binding and authorization govern that
-credential.
+The `cleanup-ghcr` action uses the caller's GHCR package and the manifest's
+`[runtime].context`. A version is eligible only if it carries at least one
+tag, every tag exactly matches the product's full-SHA PR build format, and
+every referenced PR is closed. Builds from main have a main tag, so they
+stay even if the version also has a PR tag. An incomplete or failed read
+stops cleanup before any deletion.
+
+The action reports by default. A caller can set `delete: 'true'` and supply
+its existing deletion credential as `delete-token`. Registry and PR reads
+use the workflow token in both modes.
