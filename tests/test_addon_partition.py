@@ -18,6 +18,7 @@ from zipfile import ZipFile
 
 import requests
 
+from odoo_devkit.addon_shards import runner
 from odoo_devkit.addon_shards.history import read_timing_history, timings_from_archive
 from odoo_devkit.addon_shards.inventory import Inventory, read_inventory, split_classes
 from odoo_devkit.addon_shards.resources import worker_capacity
@@ -74,9 +75,9 @@ class AddonPartitionTests(unittest.TestCase):
         groups = split_classes(inventory.post_install, 2)
         self.assertCountEqual(groups, [inventory.post_install[:2], inventory.post_install[2:]])
         self.assertEqual(len(inventory.at_install), 1)
-        self.assertCountEqual(split_classes(inventory.post_install, 4), groups)
-        self.assertEqual(split_classes(inventory.post_install[:2], 4), [inventory.post_install[:2]])
-        self.assertEqual(split_classes([], 4), [])
+        assert sorted(split_classes(inventory.post_install, 4)) == sorted(groups)
+        assert split_classes(inventory.post_install[:2], 4) == [inventory.post_install[:2]]
+        assert not split_classes([], 4)
 
     def test_worker_capacity_respects_affinity_ancestor_quotas_and_memory(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -93,13 +94,13 @@ class AddonPartitionTests(unittest.TestCase):
             (group.parent / "memory.current").write_text(str(2 * 1024**3))
 
             with patch.object(os, "sched_getaffinity", return_value=set(range(56)), create=True) as affinity:
-                self.assertEqual(worker_capacity(proc, cgroups), 4)
+                assert worker_capacity(proc, cgroups) == 4
                 (group.parent / "cpu.max").write_text("750000 100000")
-                self.assertEqual(worker_capacity(proc, cgroups), 3)
+                assert worker_capacity(proc, cgroups) == 3
                 affinity.return_value = {0, 1, 2, 3}
-                self.assertEqual(worker_capacity(proc, cgroups), 2)
+                assert worker_capacity(proc, cgroups) == 2
                 (group.parent / "memory.current").write_text(str(12 * 1024**3))
-                self.assertEqual(worker_capacity(proc, cgroups), 1)
+                assert worker_capacity(proc, cgroups) == 1
 
     def test_prior_worker_log_moves_a_slow_class_to_its_own_worker(self) -> None:
         logger = "odoo.addons.example.tests"
@@ -148,16 +149,36 @@ class AddonPartitionTests(unittest.TestCase):
                 patch("odoo_devkit.addon_shards.history.ZipFile"),
                 patch("odoo_devkit.addon_shards.history.timings_from_archive", return_value={"example.Case": 1.0}),
             ):
-                self.assertEqual(read_timing_history(["example"], "20.0"), {"example.Case": 1.0})
-            self.assertTrue(get.call_args.args[0].endswith("/60/zip"))
+                assert read_timing_history(["example"], "20.0") == {"example.Case": 1.0}
+            assert get.call_args.args[0].endswith(f"/{artifact['id']}/zip")
             get.reset_mock()
             get.return_value.raise_for_status.side_effect = requests.HTTPError(response=Mock(status_code=403))
-            self.assertEqual(read_timing_history(["example"], "20.0"), {})
+            assert not read_timing_history(["example"], "20.0")
             get.assert_called_once()
             get.reset_mock()
             with patch.dict(os.environ, ADDON_CI_HISTORY_TOKEN=""):
-                self.assertEqual(read_timing_history(["example"], "20.0"), {})
+                assert not read_timing_history(["example"], "20.0")
             get.assert_not_called()
+
+    @staticmethod
+    def test_job_capacity_limits_the_nested_container() -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = {"capacity": 2, "method_seconds": {"example.Case": 1.0}}
+            (root / "settings.json").write_text(json.dumps(settings))
+            evidence = root / "evidence"
+            with (
+                patch.object(runner, "__file__", str(root / "addon_shards/runner.py")),
+                patch.object(runner, "EVIDENCE", evidence),
+                patch.object(runner, "worker_capacity", return_value=4),
+                patch.object(runner, "ParallelRun") as parallel,
+            ):
+                parallel.return_value.groups = [["example.ATest.test_a"], ["example.BTest.test_b"]]
+                parallel.return_value.run.return_value = 2
+                runner.main()
+            assert parallel.call_args.args[1] == settings["capacity"]
+            parallel.return_value.run.assert_called_once_with(settings["method_seconds"])
+            assert json.loads((evidence / "counts.json").read_text())["post_install_workers"] == 2
 
     def test_seed_with_only_at_install_tests_finishes_without_clones(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -170,7 +191,7 @@ class AddonPartitionTests(unittest.TestCase):
                 patch.object(run, "postgres") as postgres,
                 patch.object(run, "query", return_value=["postgres", "ci"]),
             ):
-                self.assertEqual(run.run(), 1)
+                assert run.run() == 1
             parts.assert_called_once_with(["seed"])
             postgres.assert_not_called()
 
