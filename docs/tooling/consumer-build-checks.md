@@ -217,6 +217,6 @@ A caller can set `delete: 'true'` and supply
 its existing deletion credential as `delete-token`. Registry and PR reads
 use the workflow token in both modes.
 
-Cleanup waits between deletes and retries throttled requests with bounded
-backoff. It honors GitHub's retry and primary reset times. Other API errors
-stop the run, and each acknowledged deletion is logged as it happens.
+Cleanup pauses one second between deletes, stops on any API error, and
+rereads the inventory on the next scheduled run to continue with the
+remaining candidates.

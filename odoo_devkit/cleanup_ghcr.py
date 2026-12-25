@@ -8,15 +8,12 @@ import time
 import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 PAGE_SIZE = 100
 DELETE_INTERVAL = 1
-RATE_LIMIT_BACKOFF = 60
-MAX_DELETE_RETRIES = 6
 SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -49,28 +46,6 @@ def candidates(versions: list[Version], closed: set[int], prefix: str) -> list[V
     ]
 
 
-class DeleteRateLimitError(RuntimeError):
-    def __init__(self, path: str, status: int, minimum_wait: float) -> None:
-        super().__init__(f"GitHub API {status} rate-limited DELETE {path}")
-        self.minimum_wait = minimum_wait
-
-
-def rate_limit_wait(response: http.client.HTTPResponse) -> float | None:
-    if response.status not in {HTTPStatus.FORBIDDEN, HTTPStatus.TOO_MANY_REQUESTS}:
-        return None
-    retry_after = response.getheader("Retry-After", "")
-    minimum_wait = float(retry_after) if retry_after.isdecimal() else None
-    if response.getheader("X-RateLimit-Remaining") == "0":
-        reset = response.getheader("X-RateLimit-Reset", "")
-        until_reset = float(reset) - time.time() if reset.isdecimal() else 0
-        return max(0, minimum_wait or 0, until_reset)
-    if minimum_wait is not None:
-        return minimum_wait
-    if response.status == HTTPStatus.TOO_MANY_REQUESTS or b"rate limit" in response.read(4096).lower():
-        return 0
-    return None
-
-
 def github_request(path: str, token: str, *, method: str = "GET") -> tuple[Any, str]:
     connection = http.client.HTTPSConnection("api.github.com", timeout=30)
     try:
@@ -86,28 +61,11 @@ def github_request(path: str, token: str, *, method: str = "GET") -> tuple[Any, 
         )
         response = connection.getresponse()
         if response.status != (200 if method == "GET" else 204):
-            if method == "DELETE" and (delay := rate_limit_wait(response)) is not None:
-                raise DeleteRateLimitError(path, response.status, delay)
             msg = f"GitHub API {response.status} for {method} {path}"
             raise RuntimeError(msg)
         return (json.load(response), response.getheader("Link", "")) if method == "GET" else (None, "")
     finally:
         connection.close()
-
-
-def delete_version(path: str, token: str) -> None:
-    for attempt in range(MAX_DELETE_RETRIES + 1):
-        try:
-            github_request(path, token, method="DELETE")
-        except DeleteRateLimitError as error:
-            if attempt == MAX_DELETE_RETRIES:
-                raise
-            delay = max(error.minimum_wait, RATE_LIMIT_BACKOFF * 2**attempt)
-            sys.stdout.write(f"{error}. Retrying in {delay:.0f} seconds.\n")
-            sys.stdout.flush()
-            time.sleep(delay)
-        else:
-            return
 
 
 def pages(path: str, token: str) -> Iterator[dict[str, Any]]:
@@ -173,7 +131,7 @@ def main() -> None:
         for index, version in enumerate(selected):
             if index:
                 time.sleep(DELETE_INTERVAL)
-            delete_version(f"{versions_path}/{version.id}", delete_token)
+            github_request(f"{versions_path}/{version.id}", delete_token, method="DELETE")
             sys.stdout.write(f"Deleted {version.id} {version.digest}\n")
             sys.stdout.flush()
     lines = [
