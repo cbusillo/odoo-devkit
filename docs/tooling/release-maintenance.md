@@ -17,8 +17,9 @@ for live Odoo sites on December 25, 2026:
   can start a rollback.
 
 Until a site moves to launchplane-next, a failed release also makes Launchplane
-put the earlier version back by itself. Look at what the release added before doing anything
-else, and prefer finishing the newer version over a second rollback.
+put the earlier version back by itself. Look at what the release added before
+doing anything else, and prefer finishing the newer version over a second
+rollback.
 
 ## Release declarations
 
