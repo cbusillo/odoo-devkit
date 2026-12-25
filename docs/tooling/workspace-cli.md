@@ -106,8 +106,10 @@ from `workspace.toml`. Repo-addressed sources use their declared repository
 or HTTPS URL and full commit. The local `path` values used for workspace sync
 can be absent on this machine. When Devkit and runtime name the same local
 checkout, the runtime can reuse Devkit's repository address with its own commit.
-Devkit stops a Docker export's process group on timeout or Ctrl-C. Timeout
-errors include recent BuildKit progress when available.
+BuildKit sends each source export as a tar archive. Devkit extracts it into a
+temporary directory with Python's data filter before publishing it to the IDE
+cache. Devkit stops a Docker export's process group on timeout or Ctrl-C. Docker
+failures and timeouts report the reason after any recent BuildKit progress.
 
 For a tenant with a Python project, run its `uv sync` before preparation and
 after changing the image pin. Preparation adds missing Odoo inspection packages

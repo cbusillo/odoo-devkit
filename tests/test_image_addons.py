@@ -4,6 +4,7 @@ import os
 import shlex
 import signal
 import subprocess
+import tarfile
 import tempfile
 import time
 import unittest
@@ -11,6 +12,7 @@ from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
+from odoo_devkit import image_addons
 from odoo_devkit.image_addons import export_ide_sources
 
 
@@ -31,6 +33,56 @@ def stop_fixture_child(pid_file: Path) -> None:
 
 
 class ImageAddonExportTest(unittest.TestCase):
+    def test_rejected_tar_member_leaves_no_export(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "sources"
+            link_name = "outside-source-link"
+
+            def build_archive(*arguments: str) -> None:
+                output = arguments[arguments.index("--output") + 1]
+                path = Path(output.split(",dest=", 1)[1])
+                link = path.with_name(link_name)
+                link.symlink_to("/outside")
+                with tarfile.open(path, "w") as archive:
+                    archive.addfile(tarfile.TarInfo("__manifest__.py"))
+                    archive.add(link, arcname=link.name)
+
+            with patch.object(image_addons, "_docker", side_effect=build_archive):
+                try:
+                    export_ide_sources(destination, "FROM scratch\n", lambda root: (root / "__manifest__.py").is_file())
+                except ValueError as error:
+                    message = str(error)
+                else:
+                    self.fail("Expected the export to reject the absolute link")
+
+            assert link_name in message
+            assert not destination.exists()
+            assert list(destination.parent.iterdir()) == []
+
+    def test_failed_export_reports_docker_error_on_last_line(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docker = root / "docker"
+            progress = "#7 exporting files"
+            reason = "ERROR: export failed: no space left on device"
+            details = "View build details: docker-desktop://dashboard/build/example"
+            docker.write_text(
+                f"#!/bin/sh\nprintf '%s\n' {shlex.quote(progress)} {shlex.quote(reason)} '' {shlex.quote(details)} >&2\nexit 1\n"
+            )
+            docker.chmod(0o755)
+
+            with patch.dict(os.environ, {"PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}):
+                try:
+                    export_ide_sources(root / "sources", "FROM scratch\n", Path.is_dir)
+                except ValueError as error:
+                    lines = str(error).splitlines()
+                else:
+                    self.fail("Expected Docker to fail the export")
+
+            assert progress in lines[:-1]
+            assert details in lines[:-1]
+            assert reason in lines[-1]
+
     def test_export_timeout_stops_buildx_child_and_reports_its_progress(self) -> None:
         self.check_export_cleanup(cancel=False)
 
@@ -84,7 +136,9 @@ class ImageAddonExportTest(unittest.TestCase):
                     assert isinstance(failure, KeyboardInterrupt)
                 else:
                     assert isinstance(failure.__cause__, subprocess.TimeoutExpired)
-                    assert progress in str(failure)
+                    lines = str(failure).splitlines()
+                    assert progress in lines[:-1]
+                    assert "timed out" in lines[-1]
                 assert not destination.exists()
             finally:
                 stop_fixture_child(child_pid_file)
