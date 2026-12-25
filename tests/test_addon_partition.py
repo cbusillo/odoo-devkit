@@ -79,7 +79,8 @@ class AddonPartitionTests(unittest.TestCase):
         assert split_classes(inventory.post_install[:2], 4) == [inventory.post_install[:2]]
         assert not split_classes([], 4)
 
-    def test_worker_capacity_respects_affinity_ancestor_quotas_and_memory(self) -> None:
+    @staticmethod
+    def test_worker_capacity_respects_affinity_ancestor_quotas_and_memory() -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             proc, cgroups = root / "proc", root / "cgroups"
@@ -129,7 +130,8 @@ class AddonPartitionTests(unittest.TestCase):
                 timings_from_archive(archive, ["other"], version)
         self.assertCountEqual(split_classes(tests, 2, timings), [[tests[3]], tests[:3] + tests[4:]])
 
-    def test_timing_history_uses_existing_addon_artifacts_and_falls_back_without_access(self) -> None:
+    @staticmethod
+    def test_timing_history_uses_existing_addon_artifacts_and_falls_back_without_access() -> None:
         variables = {
             "ADDON_CI_HISTORY_TOKEN": "fixture",
             "GITHUB_API_URL": "https://invalid.example",
@@ -180,7 +182,8 @@ class AddonPartitionTests(unittest.TestCase):
             parallel.return_value.run.assert_called_once_with(settings["method_seconds"])
             assert json.loads((evidence / "counts.json").read_text())["post_install_workers"] == 2
 
-    def test_seed_with_only_at_install_tests_finishes_without_clones(self) -> None:
+    @staticmethod
+    def test_seed_with_only_at_install_tests_finishes_without_clones() -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             args = ["--database", "ci", "--data-dir", str(root), "--limit-time-real", "60", "--db_host", "db", "--db_user", "odoo"]

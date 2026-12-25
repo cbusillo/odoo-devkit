@@ -145,9 +145,13 @@ def unexpected_log_records(logs: list[str], ignore: list[re.Pattern[str]], *, al
             level = start["level"]
             if level not in {"WARNING", "ERROR", "CRITICAL"}:
                 continue
-            if allow_empty_seed and level == "WARNING" and (summary := NATIVE_SUMMARY.search(record)):
-                if summary.groups() == ("0", "0", "0", TEST_DATABASE):
-                    continue
+            if (
+                allow_empty_seed
+                and level == "WARNING"
+                and (summary := NATIVE_SUMMARY.search(record))
+                and summary.groups() == ("0", "0", "0", TEST_DATABASE)
+            ):
+                continue
             if not any(pattern.search(record) for pattern in ignore):
                 unexpected.append(record)
     return unexpected

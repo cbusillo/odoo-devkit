@@ -245,7 +245,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 probe = " ".join(["20.0", *image_addon_roots]) if "/venv/bin/python" in args else "20.0"
                 return subprocess.CompletedProcess(args, 0, probe if capture else "", "")
 
-            def capture_fixture(args: list[str], **_options: Any) -> subprocess.CompletedProcess[str]:
+            def capture_fixture(args: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
                 if args[:2] == ["docker", "cp"]:
                     (Path(args[3]) / "counts.json").write_text('{"tests": 2, "post_install_workers": 2}')
                 return subprocess.CompletedProcess(args, 0, "", "")
