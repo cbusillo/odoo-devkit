@@ -1,5 +1,28 @@
 # Targeted release maintenance
 
+## Undoing a live Odoo release
+
+Putting an earlier image back on the same database can erase saved data and
+still report success. The earlier module update removes fields that code
+doesn't have, with every value in them. Going forward again brings the fields
+back empty. [Chris decided these rules](https://github.com/cbusillo/odoo-devkit/issues/551#issuecomment-8075727926)
+for live Odoo sites on December 25, 2026:
+
+- Fix forward by default. Roll back only after the same step on a fresh copy of
+  live shows that no filled value or record would be lost. A successful update
+  isn't proof; compare the data.
+- When a release fills a new field from older data, keep the older data until a
+  later release. Make the fill safe to run again.
+- Don't add fields in a temporary hotfix. The Client asking for changes to one
+  can start a rollback.
+
+Until a site moves to launchplane-next, a failed release also makes Launchplane
+put the earlier version back by itself. Look at what the release added before
+doing anything else, and prefer finishing the newer version over a second
+rollback.
+
+## Release declarations
+
 Launchplane owns classification, traffic, writer quiescence and authorization.
 Its [release compatibility contract](https://github.com/cbusillo/launchplane/blob/HEAD/docs/release-database-compatibility.md)
 is the authority for declaration fields and classification. Product builds never
