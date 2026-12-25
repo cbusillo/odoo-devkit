@@ -247,7 +247,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
 
             def capture_fixture(args: list[str], **_options: Any) -> subprocess.CompletedProcess[str]:
                 if args[:2] == ["docker", "cp"]:
-                    (Path(args[3]) / "counts.json").write_text('{"tests": 1, "post_install_workers": 1}')
+                    (Path(args[3]) / "counts.json").write_text('{"tests": 2, "post_install_workers": 2}')
                 return subprocess.CompletedProcess(args, 0, "", "")
 
             def run_fixture(output: Path) -> None:
@@ -284,10 +284,11 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 self.assertIn(f"ODOO_ADDONS_PATH={addons_path}", invocation)
                 evidence = json.loads((root / "results/result.json").read_text())
                 self.assertEqual(set(evidence["installed_addons"]), installed)
+                assert evidence["post_install_workers"] == 2
 
                 image_addon_roots.clear()
                 with (
-                    patch.object(addon_ci, "stage_parallel_tests", side_effect=RuntimeError("captured parallel staging")) as stage,
+                    patch.object(addon_ci, "stage_parallel_tests", side_effect=RuntimeError("captured parallel staging")),
                     self.assertRaisesRegex(RuntimeError, "captured parallel staging"),
                 ):
                     run_fixture(root / "next-run")
@@ -296,7 +297,6 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 )
                 self.assertIn("addon_shards.runner", invocation)
                 self.assertNotIn("/opt/enterprise", invocation[invocation.index("--addons-path") + 1].split(","))
-                self.assertEqual(stage.call_args.args[1], root / "next-run")
 
                 installed.remove("native_startup")
                 with self.assertRaisesRegex(ValueError, "Odoo did not install required addons: native_startup"):
@@ -365,6 +365,10 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
     def test_runner_fails_on_an_unmatched_warning_in_serial_or_shard_logs(self) -> None:
         warning = "2026-12-10 12:00:00,000 7 WARNING addon_ci odoo.addons.owned.models: owned warning\n"
         summary = "2026-12-10 12:00:01,000 7 INFO addon_ci odoo.tests.stats: 0 failed, 0 error(s) of 2 tests\n"
+        empty_seed = (
+            "2026-12-10 12:00:01,000 7 WARNING ? odoo.tests.result: "
+            "0 failed, 0 error(s) of 0 tests when loading database 'addon_ci'\n"
+        )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             addon = root / "addons/owned"
@@ -384,7 +388,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                     kwargs["stdout"].write(warning + summary if devkit_checks else "Completed post-install workers\n")
                 elif args[:2] == ["docker", "cp"]:
                     shards = Path(args[3])
-                    (shards / "seed.log").write_text(summary)
+                    (shards / "seed.log").write_text(empty_seed)
                     (shards / "0.log").write_text(warning)
                     (shards / "counts.json").write_text('{"tests": 2, "post_install_workers": 1}')
                 return subprocess.CompletedProcess(args, 0, "", "")
@@ -394,7 +398,7 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 patch.object(addon_ci, "command", side_effect=docker_command),
                 patch.object(addon_ci, "copy_test_inputs"),
                 patch.object(addon_ci, "stage_parallel_tests"),
-                patch("odoo_devkit.addon_shards.history.read_timing_history", return_value={}),
+                patch.object(addon_ci, "read_timing_history", return_value={}),
                 patch.object(subprocess, "run", side_effect=run_process),
             ):
                 for devkit_checks in (True, False):

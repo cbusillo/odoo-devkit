@@ -9,7 +9,7 @@ from statistics import mean
 
 _NATIVE = re.compile(r" INFO (\S+) odoo\.addons\.([\w.]+): Starting ([\w.]+) \.\.\.$")
 _BROWSER = re.compile(r" INFO (\S+) (odoo\.addons\.[\w.]+)\.browser: (.*)$")
-_RESULT = re.compile(r" odoo\.tests\.result: (\d+) failed, (\d+) error\(s\) of (\d+) tests when loading database '([^']+)'$")
+NATIVE_SUMMARY = re.compile(r" odoo\.tests\.result: (\d+) failed, (\d+) error\(s\) of (\d+) tests when loading database '([^']+)'$")
 _POST_END = re.compile(r" odoo\.service\.server: (\d+) post-tests in ")
 _SKIP = re.compile(r" odoo\.(?:addons\.[\w.]+|tests\.result): skipped .+ :(?: |$)")
 
@@ -57,7 +57,7 @@ def read_inventory(log: str) -> Inventory:
             (inventory.post_install if post else inventory.at_install).append(name)
         if terminal:
             post_counts.append(int(terminal[1]))
-        if result := _RESULT.search(line):
+        if result := NATIVE_SUMMARY.search(line):
             summaries.append(result.groups())
         if _SKIP.search(line):
             raise ValueError(f"Skipped native test: {line}")

@@ -15,10 +15,10 @@ def read_fields(path: Path) -> list[str]:
 
 
 def cgroup_paths(controller: str, groups: dict[str, str], mount: Path) -> list[Path]:
-    if "" in groups:
-        root, relative = mount, groups[""]
+    if controller in groups:
+        root, relative = mount / controller, groups[controller]
     else:
-        root, relative = mount / controller, groups.get(controller, "/")
+        root, relative = mount, groups.get("", "/")
     group = root / relative.removeprefix("/")
     return [group, *(parent for parent in group.parents if parent.is_relative_to(root))]
 
@@ -27,10 +27,11 @@ def cpu_limit(group: Path) -> int | None:
     fields = read_fields(group / "cpu.max")
     if not fields:
         fields = read_fields(group / "cpu.cfs_quota_us") + read_fields(group / "cpu.cfs_period_us")
-    if len(fields) != 2 or fields[0] in {"max", "-1"}:
-        return None
-    quota, period = map(int, fields)
-    return quota // period
+    match fields:
+        case [quota, period] if quota not in {"max", "-1"}:
+            return int(quota) // int(period)
+        case _:
+            return None
 
 
 def memory_headroom(group: Path) -> int | None:

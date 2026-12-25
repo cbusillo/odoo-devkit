@@ -22,6 +22,8 @@ from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Literal, TextIO, TypedDict
 
+from .addon_shards.history import read_timing_history
+from .addon_shards.inventory import NATIVE_SUMMARY
 from .addon_shards.resources import MAX_WORKERS, worker_capacity
 from .artifact_inputs import effective_artifact_input_sources, load_artifact_inputs_definition
 from .base_python import DEFAULT_ODOO_PLATFORM, read_base_python_catalogs
@@ -133,14 +135,20 @@ def read_log_ignore(path: Path) -> list[re.Pattern[str]]:
     return patterns
 
 
-def unexpected_log_records(logs: list[str], ignore: list[re.Pattern[str]]) -> list[str]:
+def unexpected_log_records(logs: list[str], ignore: list[re.Pattern[str]], *, allow_empty_seed: bool = False) -> list[str]:
     unexpected = []
     for log in logs:
         starts = list(LOG_RECORD.finditer(log))
         ends = [*(match.start() for match in starts[1:]), len(log)] if starts else []
         for start, end in zip(starts, ends, strict=True):
             record = log[start.start() : end].rstrip("\n")
-            if start["level"] in {"WARNING", "ERROR", "CRITICAL"} and not any(pattern.search(record) for pattern in ignore):
+            level = start["level"]
+            if level not in {"WARNING", "ERROR", "CRITICAL"}:
+                continue
+            if allow_empty_seed and level == "WARNING" and (summary := NATIVE_SUMMARY.search(record)):
+                if summary.groups() == ("0", "0", "0", TEST_DATABASE):
+                    continue
+            if not any(pattern.search(record) for pattern in ignore):
                 unexpected.append(record)
     return unexpected
 
@@ -390,8 +398,6 @@ def run_tests(
 ) -> None:
     parallel = not devkit_checks and runner_slot is None
     ignore = read_log_ignore(log_ignore) if log_ignore is not None else None
-    if parallel and output.exists() and any(output.iterdir()):
-        raise ValueError("Use an empty output directory for parallel evidence")
     owned_addons = discover_addons(addons_root)
     install_addons = set(owned_addons)
     token = f"odoo-addon-ci-{uuid.uuid4().hex}"
@@ -413,6 +419,8 @@ def run_tests(
         create_resource = partial(command, pass_fds=(runner_slot.lock_fd,))
     started = time.monotonic()
     output.mkdir(parents=True, exist_ok=True)
+    if parallel:
+        (output / "shards").mkdir()
     result: AddonResult = {"addons": owned_addons, "image": image, "odoo_version": version, "state": "failed"}
     external_sources: list[dict[str, str]] = []
     external_paths: list[str] = []
@@ -643,9 +651,6 @@ def run_tests(
         create_resource(test_command)
         copy_test_inputs(inputs, test_container, output)
         if parallel:
-            from .addon_shards.history import read_timing_history
-
-            (output / "shards").mkdir()
             stage_parallel_tests(test_container, output, read_timing_history(owned_addons, version))
         exit_code = 1
         with (output / "odoo.log").open("w", encoding="utf-8") as log_file:
@@ -693,8 +698,12 @@ def run_tests(
                 raise ValueError("No completed native tests in the parallel result")
             result.update(failed=0, errors=0, tests=count, post_install_workers=counts["post_install_workers"])
         if ignore is not None:
-            shard_logs = [path.read_text(encoding="utf-8") for path in sorted(output.glob("shards/*.log"))] if parallel else []
-            unexpected = unexpected_log_records([log, *shard_logs], ignore)
+            unexpected = unexpected_log_records([log], ignore)
+            if parallel:
+                for path in sorted(output.glob("shards/*.log")):
+                    unexpected.extend(
+                        unexpected_log_records([path.read_text(encoding="utf-8")], ignore, allow_empty_seed=path.stem == "seed")
+                    )
             result["unexpected_log_records"] = len(unexpected)
             if unexpected:
                 print("Unexpected Odoo log records:", *unexpected, sep="\n")

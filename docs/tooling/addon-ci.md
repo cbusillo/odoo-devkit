@@ -277,8 +277,10 @@ available memory, with a serial lane for a suite that has work and fits only one
 
 CPU affinity and cgroup quotas bound usable CPUs. Available memory also
 respects cgroup headroom. The runner checks both the job and the Odoo container
-where Linux limits are visible, leaving capacity for the database, browsers
-and other CI work. A suite without post-install tests finishes after the seed.
+where Linux limits are visible. The CPU and memory budgets include headroom
+for PostgreSQL and Chromium. A shared runner can enforce its own job limits
+to reserve capacity between jobs. A suite without post-install tests finishes
+after the seed.
 
 Installation and native at-install tests run once. Workers run whole
 post-install classes on separate database and filestore clones, with separate
@@ -291,8 +293,7 @@ filters. The runner checks each worker's native test identities, browser
 summaries and installed modules. A missing or extra native test, native skip,
 incomplete HOOT suite, failed worker, timeout or failed teardown fails the run.
 The original timeout covers the seed and all workers together. The upload
-includes per-worker logs and exits in `shards/`. Use a fresh output directory
-for the run.
+includes per-worker logs and exits in `shards/`. Use an output directory without an existing `shards/` directory.
 
 For timing-based assignment, the validation job gives its existing job token
 `actions: read` and uploads the runner output as
