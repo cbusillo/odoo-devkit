@@ -40,7 +40,7 @@ def prove_addon_workers(manifest: WorkspaceManifest, output: Path) -> None:
         return
     tenant = manifest.manifest_directory
     devkit = Path(__file__).resolve().parent.parent
-    proof_arm = "after"
+    proof_arm = "before"
     token = json.loads(os.environ["ODOO_DEVKIT_RUNTIME_ENVIRONMENT_JSON"])["environment"]
     environment = {key: value for key, value in os.environ.items() if key != "ODOO_DEVKIT_RUNTIME_ENVIRONMENT_JSON"}
     with tempfile.TemporaryDirectory(dir=output.parent, prefix="addon-worker-proof-") as tmp:
