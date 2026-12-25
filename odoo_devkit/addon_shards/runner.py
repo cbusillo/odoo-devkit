@@ -12,6 +12,7 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from .inventory import Inventory, read_inventory, same_inventory, split_classes
+from .resources import worker_capacity
 
 EVIDENCE = Path("/tmp/addon-results")
 
@@ -120,6 +121,7 @@ class ParallelRun:
         seed = self.run_parts(["seed"])["seed"]
         discovered = json.loads((self.work / "selection.json").read_text())["tests"]
         self.groups = split_classes(discovered, self.workers, method_seconds)
+        print(f"Running {len(self.groups)} post-install workers", flush=True)
         (self.work / "groups.json").write_text(json.dumps(self.groups))
         with ExitStack() as cleanup:
             parts = [str(index) for index in range(len(self.groups))]
@@ -142,7 +144,8 @@ class ParallelRun:
                 filestore = dest / "filestore" / self.seed
                 if filestore.exists():
                     filestore.rename(filestore.with_name(db))
-            self.run_parts(parts)
+            if parts:
+                self.run_parts(parts)
         databases = self.query("postgres", "SELECT datname FROM pg_database WHERE datname NOT IN ('template0','template1')")
         same_inventory(databases, ["postgres", self.seed], "remaining databases")
         return len(seed.at_install) + len(discovered)
@@ -152,8 +155,10 @@ def main() -> None:
     EVIDENCE.mkdir()
     settings = json.loads((Path(__file__).resolve().parent.parent / "settings.json").read_text())
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="s") as temporary:
-        total = ParallelRun(sys.argv[1:], settings["workers"], Path(temporary)).run(settings.get("method_seconds"))
-    (EVIDENCE / "counts.json").write_text(json.dumps({"tests": total}))
+        workers = min(settings["capacity"], worker_capacity())
+        run = ParallelRun(sys.argv[1:], workers, Path(temporary))
+        total = run.run(settings["method_seconds"])
+    (EVIDENCE / "counts.json").write_text(json.dumps({"tests": total, "post_install_workers": len(run.groups)}))
     print(f"Completed post-install workers: {total} native tests across both phases")
 
 

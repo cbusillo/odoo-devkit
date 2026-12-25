@@ -101,7 +101,8 @@ seconds; the elapsed time is also reported in the Actions job summary. A missing
 summary, zero tests, reported failures/errors, nonzero Odoo exit, or any requested
 module missing from the installed set fails the job. A native test skipped because Chromium
 never exposed its DevTools port also fails the run, with the test name and Odoo's skip
-reason. Other conditional skips keep their native outcome.
+reason. Ordinary addon validation also rejects other native skips. The serial
+heavy-runner and Devkit live-check modes keep Odoo’s outcome for other conditional skips.
 Callers upload evidence even when the run fails. Legacy callers may filter
 addon and test-input changes. Callers adopting `qualityGate.test.local` and
 `qualityGate.test.ci` run the complete suite for every source PR head and merge
@@ -270,10 +271,14 @@ without copying the devkit scripts or synthetic Enterprise fixtures.
 
 ## Parallel addon validation
 
-The default runs the serial suite. To opt in from an ordinary Build, set
-`parallel-workers: '4'` on the composite action or pass `--parallel-workers 4`
-to the CLI. Two workers are also supported. The runner requires at least one
-post-install class per worker.
+The runner uses up to four workers, limited by the number of discovered
+post-install classes, one worker per two usable CPUs and one per 3 GiB of
+available memory, with a serial lane for a suite that has work and fits only one.
+
+CPU affinity and cgroup quotas bound usable CPUs. Available memory also
+respects cgroup headroom. The runner checks both the job and the Odoo container
+where Linux limits are visible, leaving capacity for the database, browsers
+and other CI work. A suite without post-install tests finishes after the seed.
 
 Installation and native at-install tests run once. Workers run whole
 post-install classes on separate database and filestore clones, with separate
@@ -291,7 +296,8 @@ for the run.
 
 For timing-based assignment, the validation job gives its existing job token
 `actions: read` and uploads the runner output as
-`addon-test-evidence-${{ github.run_attempt }}`. The composite action looks
+`addon-test-evidence-${{ github.run_attempt }}` (existing addon-test artifact names
+also work). The composite action looks
 at recent evidence from earlier runs in the same repository and uses passing
 logs for the same Odoo series and owned addon selection. It estimates the cost
 of each class from the time between test starts, ending at the post-install

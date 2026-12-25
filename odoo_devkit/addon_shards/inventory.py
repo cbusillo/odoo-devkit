@@ -7,8 +7,6 @@ from datetime import datetime
 from itertools import pairwise
 from statistics import mean
 
-PARALLEL_WORKERS = (2, 4)
-
 _NATIVE = re.compile(r" INFO (\S+) odoo\.addons\.([\w.]+): Starting ([\w.]+) \.\.\.$")
 _BROWSER = re.compile(r" INFO (\S+) (odoo\.addons\.[\w.]+)\.browser: (.*)$")
 _RESULT = re.compile(r" odoo\.tests\.result: (\d+) failed, (\d+) error\(s\) of (\d+) tests when loading database '([^']+)'$")
@@ -112,11 +110,9 @@ def class_method_seconds(log: str) -> dict[str, float]:
 
 
 def split_classes(tests: list[str], workers: int, method_seconds: dict[str, float] | None = None) -> list[list[str]]:
-    if workers not in PARALLEL_WORKERS:
-        raise ValueError(f"Unsupported parallel worker count: {workers}")
-    loads = [0.0] * workers
-    owners = {}
     counts = Counter(name.rsplit(".", 1)[0] for name in tests)
+    loads = [0.0] * min(workers, len(counts))
+    owners = {}
     timings = method_seconds or {}
     known = {group: timings[group] for group in counts if group in timings}
     fallback = sum(known[group] * counts[group] for group in known) / sum(counts[group] for group in known) if known else 1.0
@@ -128,6 +124,4 @@ def split_classes(tests: list[str], workers: int, method_seconds: dict[str, floa
     shards: list[list[str]] = [[] for _ in loads]
     for name in tests:
         shards[owners[name.rsplit(".", 1)[0]]].append(name)
-    if not all(shards):
-        raise ValueError(f"Need at least {workers} nonempty post-install classes")
     return shards

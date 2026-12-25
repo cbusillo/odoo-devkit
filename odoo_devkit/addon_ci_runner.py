@@ -67,7 +67,7 @@ def add_tracked_tree(bundle: tarfile.TarFile, source: Path, destination: str) ->
 
 def run_on_runner(arguments: argparse.Namespace, root: Path) -> int:
     command, lock_dir, database_image = runner_config()
-    if arguments.tenant or arguments.parallel_workers or not arguments.image:
+    if arguments.tenant or not arguments.image:
         msg = "Runner mode requires --image and supports serial addon suites without --tenant"
         raise ValueError(msg)
 

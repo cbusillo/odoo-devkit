@@ -25,9 +25,6 @@ inputs:
   comparison-base:
     description: Explicit comparison base; omitted to select the complete event range
     default: ''
-  parallel-workers:
-    description: Opt in to two or four post-install workers; serial if omitted
-    default: ''
   log-ignore:
     description: Ignore file relative to the workspace; when set, unmatched Odoo WARNING, ERROR or CRITICAL records fail the run
     default: ''
@@ -94,8 +91,7 @@ runs:
         ADDON_CI_IMAGE: ${{ inputs.image }}
         ADDON_CI_OUTPUT: ${{ inputs.output }}
         ADDON_CI_SOURCE_TOKEN: ${{ inputs.source-token }}
-        ADDON_CI_HISTORY_TOKEN: ${{ inputs.parallel-workers != '' && github.token || '' }}
-        ADDON_CI_PARALLEL_WORKERS: ${{ inputs.parallel-workers }}
+        ADDON_CI_HISTORY_TOKEN: ${{ github.token }}
         ADDON_CI_METADATA: ${{ inputs.command-metadata }}
         ADDON_CI_LOG_IGNORE: ${{ inputs.log-ignore }}
       run: |
@@ -107,7 +103,6 @@ runs:
         args=(--addons-root "$GITHUB_WORKSPACE/$ADDON_CI_ROOT" --output "$ADDON_CI_OUTPUT")
         if [ -n "$ADDON_CI_TENANT" ]; then args+=(--tenant "$GITHUB_WORKSPACE/$ADDON_CI_TENANT"); fi
         if [ -n "$ADDON_CI_SUPPORT" ]; then args+=(--support-root "$GITHUB_WORKSPACE/$ADDON_CI_SUPPORT"); fi
-        if [ -n "$ADDON_CI_PARALLEL_WORKERS" ]; then args+=(--parallel-workers "$ADDON_CI_PARALLEL_WORKERS"); fi
         if [ -n "$ADDON_CI_IMAGE" ]; then args+=(--image "$ADDON_CI_IMAGE"); fi
         if [ -n "$ADDON_CI_LOG_IGNORE" ]; then args+=(--log-ignore "$GITHUB_WORKSPACE/$ADDON_CI_LOG_IGNORE"); fi
         uv --directory "$ADDON_CI_ACTION/../../.." run --locked python -m odoo_devkit.addon_ci "${args[@]}"
