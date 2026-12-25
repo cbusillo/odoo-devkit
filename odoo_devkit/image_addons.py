@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess
+import tarfile
 import tempfile
 from collections.abc import Callable
 from contextlib import suppress
@@ -106,6 +107,7 @@ def export_ide_sources(
     with tempfile.TemporaryDirectory(prefix="extract-", dir=destination.parent) as temporary:
         root = Path(temporary)
         output = root / "out"
+        archive_path = root / "out.tar"
         build_file = root / "Dockerfile"
         build_file.write_text(dockerfile, encoding="utf-8")
         _docker(
@@ -117,9 +119,16 @@ def export_ide_sources(
             "--file",
             str(build_file),
             "--output",
-            f"type=local,dest={output}",
+            f"type=tar,dest={archive_path}",
             str(context or root),
         )
+        output.mkdir(mode=0o700)
+        try:
+            with tarfile.open(archive_path, "r:") as archive:
+                archive.extractall(output, filter="data")
+        except tarfile.TarError as error:
+            message = f"Cannot unpack IDE sources: {error}"
+            raise ValueError(message) from error
         if not valid(output):
             raise ValueError(missing_sources)
         try:
@@ -160,10 +169,11 @@ def _docker(*arguments: str) -> subprocess.CompletedProcess[str]:
             if not isinstance(error, subprocess.TimeoutExpired):
                 raise
             progress = (error.stderr or b"").decode(errors="replace").strip()[-2000:]
-            detail = f"\n{progress}" if progress else ""
-            message = f"Docker {arguments[0]} timed out while {operation}{detail}"
-            raise ValueError(message) from error
+            raise ValueError(f"{progress}\nDocker {arguments[0]} timed out while {operation}".lstrip()) from error
     if process.returncode:
-        message = f"Docker {arguments[0]} failed while {operation}: {stderr.strip()[-2000:]}"
-        raise ValueError(message)
+        lines = stderr.strip()[-2000:].splitlines()
+        reason_index = next((index for index in range(len(lines) - 1, -1, -1) if lines[index].startswith("ERROR:")), -1)
+        detail = f": {lines.pop(reason_index)}" if lines else ""
+        progress = "\n".join(lines)
+        raise ValueError(f"{progress}\nDocker {arguments[0]} failed while {operation} (exit {process.returncode}){detail}".lstrip())
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)

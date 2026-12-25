@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -188,6 +189,17 @@ class OdooSourcesTestCase(unittest.TestCase):
         self.assertFalse(self.prepare()["changed"])
         self.assertEqual(before, idea_files(self.project))
 
+    def write_ide_archive(self, arguments: tuple[str, ...], file: Path, *, include_core: bool) -> None:
+        output = arguments[arguments.index("--output") + 1].split(",dest=", 1)[1]
+        contents = b"{}"
+        with tarfile.open(output, "w") as archive:
+            if include_core:
+                for directory in ("odoo", "addons"):
+                    archive.add(self.source / directory, arcname=f"core/{directory}")
+            member = tarfile.TarInfo(file.as_posix())
+            member.size = len(contents)
+            archive.addfile(member, io.BytesIO(contents))
+
     def test_docker_preparation_without_manifest_uses_the_build_revision(self) -> None:
         self.manifest_path.unlink()
         scripts = self.project / "docker/scripts"
@@ -201,13 +213,7 @@ class OdooSourcesTestCase(unittest.TestCase):
         def build(*build_arguments: str) -> None:
             self.assertIn(f"ODOO_SOURCE_REV={self.commit}", build_arguments)
             self.assertEqual(Path(build_arguments[-1]), self.project)
-            output_dir = next(
-                argument.split("dest=", 1)[1] for argument in build_arguments if argument.startswith("type=local,dest=")
-            )
-            export = Path(output_dir)
-            shutil.copytree(self.source, export / "core", ignore=shutil.ignore_patterns(".git"))
-            (export / addon_manifest).parent.mkdir(parents=True)
-            (export / addon_manifest).write_text("{}")
+            self.write_ide_archive(build_arguments, addon_manifest, include_core=True)
 
         arguments = build_parser().parse_args(["workspace", "prepare-ide"])
         with (
@@ -258,16 +264,12 @@ class OdooSourcesTestCase(unittest.TestCase):
 
         def build(*build_args: str) -> None:
             context = next((argument for argument in build_args if argument.startswith("dependency=")), None)
-            export_root = Path(next(arg.split("dest=", 1)[1] for arg in build_args if arg.startswith("type=local,dest=")))
             dockerfile = Path(build_args[build_args.index("--file") + 1]).read_text()
             if context is None:
                 self.assertIn(f"FROM {image} AS base", dockerfile)
-                shutil.copytree(self.source, export_root / "core", ignore=shutil.ignore_patterns(".git"))
             elif context.endswith(f"runtime.git#{self.commit}"):
                 self.assertIn("COPY --from=dependency /docker/scripts/ /", dockerfile)
-            file = export_root / exports[context]
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text("{}")
+            self.write_ide_archive(build_args, exports[context], include_core=context is None)
 
         metadata = subprocess.CompletedProcess(
             [],
