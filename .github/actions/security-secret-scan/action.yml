@@ -1,0 +1,14 @@
+---
+name: Scan for secrets
+description: Scan tracked product files with Gitleaks.
+runs:
+  using: composite
+  steps:
+    - name: Scan tracked files with Gitleaks
+      shell: bash
+      run: |
+        scan_dir=$(mktemp -d "${RUNNER_TEMP}/gitleaks-scan.XXXXXX")
+        trap 'rm -rf -- "$scan_dir"' EXIT
+        git ls-files -z | rsync -a --files-from=- --from0 ./ "$scan_dir/"
+        docker run --rm -v "$scan_dir:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+          detect --source /repo --no-git --redact --verbose

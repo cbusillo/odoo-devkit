@@ -1,0 +1,11 @@
+---
+name: Lint shell scripts
+description: Run the product's ShellCheck command.
+runs:
+  using: composite
+  steps:
+    - name: Run ShellCheck
+      shell: bash
+      run: |
+        shell_lint_command=$(jq -er '.qualityGate.security.shellLint | strings | select(test("\\S"))' .github/github.json)
+        bash -euo pipefail -c "$shell_lint_command"

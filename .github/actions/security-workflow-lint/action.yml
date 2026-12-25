@@ -1,0 +1,25 @@
+---
+name: Lint workflows
+description: Run actionlint against the product's workflows.
+inputs:
+  require-launchplane-shas:
+    description: Check full commit pins for Launchplane references.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Require immutable Launchplane references
+      if: inputs.require-launchplane-shas == 'true'
+      shell: bash
+      run: |
+        matches=$(git grep -nE 'uses:[[:space:]]+cbusillo/launchplane/[^@[:space:]]+@' \
+          -- '.github/workflows/*.yml' '.github/workflows/*.yaml') || test "$?" -eq 1
+        if printf '%s\n' "$matches" | grep -E '.+' | grep -Ev '@[0-9a-f]{40}([[:space:]]+#.*)?$'; then
+          echo "Launchplane actions and reusable workflows must use a full commit SHA." >&2
+          exit 1
+        fi
+    - name: Run actionlint
+      shell: bash
+      run: >-
+        docker run --rm -v "$PWD:/repo" -w /repo
+        rhysd/actionlint:1.7.12 -config-file .github/actionlint.yaml

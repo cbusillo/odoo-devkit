@@ -1,0 +1,20 @@
+---
+name: Security gate
+description: Require each product security job to pass.
+inputs:
+  results:
+    description: Space-separated results from all prerequisite jobs.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Confirm security jobs passed
+      shell: bash
+      env:
+        RESULTS: ${{ inputs.results }}
+      run: |
+        if [[ ! "$RESULTS" =~ ^success(\ success)*$ ]]; then
+          echo "Security job results: $RESULTS" >&2
+          exit 1
+        fi
+        echo "Security checks passed."
