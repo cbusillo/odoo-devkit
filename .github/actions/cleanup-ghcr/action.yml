@@ -1,0 +1,15 @@
+---
+name: Report GHCR cleanup candidates
+description: Report image versions with only closed pull request build tags.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.13'
+    - name: Report cleanup candidates
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: python "$ACTION_PATH/../../../odoo_devkit/cleanup_ghcr.py"

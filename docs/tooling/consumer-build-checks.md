@@ -196,3 +196,22 @@ TK can reuse the runner recipe, manual plan and artifact reporting pieces.
 Adopting the image build also requires carrying its runtime instance and token
 policy. Keep TK's addon tests and workspace checks in its CI workflow and
 preserve the check name attached to its merge-train build.
+
+## Shared security jobs and registry reports
+
+Pin the Devkit composite actions by full commit SHA. Keep event filters,
+runners, job names, permissions and prerequisite jobs in the product. The
+ShellCheck command comes from the product's `.qualityGate.security.shellLint`
+in `.github/github.json`. Enable the Launchplane SHA check in
+`security-workflow-lint` where the product uses Launchplane actions or workflows.
+
+The `cleanup-ghcr` action reports against the caller's GHCR package using
+`[runtime].context` from `workspace.toml`. It reads all versions and closed
+pull requests before reporting. A candidate must carry at least one tag,
+and each tag must exactly match that product's full-SHA PR build form and
+name a closed PR. The action uses the workflow token for reads and does
+not expose deletion. A report alone does not establish that a candidate
+is safe to remove. The CLI's delete mode requires a fresh, complete
+Launchplane product protection response and a separately supplied deletion
+credential. The product's package binding and authorization govern that
+credential.
