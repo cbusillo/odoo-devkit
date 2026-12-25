@@ -245,16 +245,20 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 probe = " ".join(["20.0", *image_addon_roots]) if "/venv/bin/python" in args else "20.0"
                 return subprocess.CompletedProcess(args, 0, probe if capture else "", "")
 
-            def run_fixture(*, workers: int | None = None) -> None:
+            def capture_fixture(args: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
+                if args[:2] == ["docker", "cp"]:
+                    (Path(args[3]) / "counts.json").write_text('{"tests": 2, "post_install_workers": 2}')
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            def run_fixture(output: Path) -> None:
                 addon_ci.run_tests(
                     image="fixture",
                     version="20.0",
                     addons_root=owned,
                     support_root=support,
                     tenant=tenant,
-                    output=root / ("results" if workers is None else "parallel"),
+                    output=output,
                     timeout=60,
-                    parallel_workers=workers,
                 )
 
             with (
@@ -262,10 +266,9 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 patch.object(addon_ci, "build_test_image"),
                 patch.object(addon_ci, "command", side_effect=docker_command) as command_mock,
                 patch.object(addon_ci, "copy_test_inputs") as copy,
-                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
-                patch.object(addon_ci, "test_result", return_value={"tests": 1, "errors": 0, "failed": 0}),
+                patch.object(subprocess, "run", side_effect=capture_fixture),
             ):
-                run_fixture()
+                run_fixture(root / "results")
                 invocation = next(call.args[0] for call in command_mock.call_args_list if call.args[0][:2] == ["docker", "create"])
                 self.assertIn("--init", invocation[: invocation.index("--entrypoint")])
                 self.assertEqual(
@@ -281,23 +284,43 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 self.assertIn(f"ODOO_ADDONS_PATH={addons_path}", invocation)
                 evidence = json.loads((root / "results/result.json").read_text())
                 self.assertEqual(set(evidence["installed_addons"]), installed)
+                assert evidence["post_install_workers"] == 2
 
                 image_addon_roots.clear()
                 with (
-                    patch.object(addon_ci, "stage_parallel_tests", side_effect=RuntimeError("captured parallel staging")) as stage,
+                    patch.object(addon_ci, "stage_parallel_tests", side_effect=RuntimeError("captured parallel staging")),
                     self.assertRaisesRegex(RuntimeError, "captured parallel staging"),
                 ):
-                    run_fixture(workers=4)
+                    run_fixture(root / "next-run")
                 invocation = next(
                     call.args[0] for call in reversed(command_mock.call_args_list) if call.args[0][:2] == ["docker", "create"]
                 )
                 self.assertIn("addon_shards.runner", invocation)
                 self.assertNotIn("/opt/enterprise", invocation[invocation.index("--addons-path") + 1].split(","))
-                self.assertEqual(stage.call_args.args[0], 4)
 
                 installed.remove("native_startup")
                 with self.assertRaisesRegex(ValueError, "Odoo did not install required addons: native_startup"):
-                    run_fixture()
+                    run_fixture(root / "missing-module")
+
+    @staticmethod
+    def test_staging_transfers_the_jobs_capacity_and_worker_modules() -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "results"
+
+            def check_bundle(args: list[str]) -> None:
+                scripts = Path(args[2])
+                settings = json.loads((scripts / "settings.json").read_text())
+                assert settings["capacity"] == capacity
+                assert (scripts / "addon_shards/resources.py").is_file()
+
+            capacity = 2
+            with (
+                patch.object(addon_ci.sys, "platform", "linux"),
+                patch.object(addon_ci, "worker_capacity", return_value=capacity),
+                patch.object(addon_ci, "command", side_effect=check_bundle) as copy,
+            ):
+                addon_ci.stage_parallel_tests("fixture", output, {})
+            copy.assert_called_once()
 
     def test_no_addons_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temporary, self.assertRaises(ValueError):
@@ -362,6 +385,10 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
     def test_runner_fails_on_an_unmatched_warning_in_serial_or_shard_logs(self) -> None:
         warning = "2026-12-10 12:00:00,000 7 WARNING addon_ci odoo.addons.owned.models: owned warning\n"
         summary = "2026-12-10 12:00:01,000 7 INFO addon_ci odoo.tests.stats: 0 failed, 0 error(s) of 2 tests\n"
+        empty_seed = (
+            "2026-12-10 12:00:01,000 7 WARNING ? odoo.tests.result: "
+            "0 failed, 0 error(s) of 0 tests when loading database 'addon_ci'\n"
+        )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             addon = root / "addons/owned"
@@ -372,16 +399,18 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
             reject.write_text("# nothing accepted\n")
 
             def docker_command(args: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
+                if args[:3] == ["docker", "image", "inspect"] and "--format" not in args:
+                    return subprocess.CompletedProcess(args, 0, '[{"Id": "fixture", "RepoDigests": []}]', "")
                 return subprocess.CompletedProcess(args, 0, ("owned" if "psql" in args else "20.0") if capture else "", "")
 
             def run_process(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
                 if args[:2] == ["docker", "start"]:
-                    kwargs["stdout"].write(warning + summary if workers is None else "Completed post-install workers\n")
+                    kwargs["stdout"].write(warning + summary if devkit_checks else "Completed post-install workers\n")
                 elif args[:2] == ["docker", "cp"]:
                     shards = Path(args[3])
-                    (shards / "seed.log").write_text(summary)
+                    (shards / "seed.log").write_text(empty_seed)
                     (shards / "0.log").write_text(warning)
-                    (shards / "counts.json").write_text('{"tests": 2}')
+                    (shards / "counts.json").write_text('{"tests": 2, "post_install_workers": 1}')
                 return subprocess.CompletedProcess(args, 0, "", "")
 
             with (
@@ -392,13 +421,13 @@ contexts.fixture={install_modules=["declared", "native_startup"],instances={loca
                 patch("odoo_devkit.addon_shards.history.read_timing_history", return_value={}),
                 patch.object(subprocess, "run", side_effect=run_process),
             ):
-                for workers in (None, 2):
+                for devkit_checks in (True, False):
                     for ignore, passes in ((reject, False), (accept, True)):
-                        output = root / f"{workers}-{ignore.name}"
-                        with self.subTest(workers=workers, ignore=ignore.name):
+                        output = root / f"{devkit_checks}-{ignore.name}"
+                        with self.subTest(devkit_checks=devkit_checks, ignore=ignore.name):
                             run = addon_ci.run_tests
                             arguments = {"image": "fixture", "version": "20.0", "addons_root": addon.parent, "support_root": None}
-                            arguments |= {"tenant": None, "output": output, "timeout": 60, "parallel_workers": workers}
+                            arguments |= {"tenant": None, "output": output, "timeout": 60, "devkit_checks": devkit_checks}
                             if passes:
                                 run(**arguments, log_ignore=ignore)
                             else:
