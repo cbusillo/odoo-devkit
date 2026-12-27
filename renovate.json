@@ -3,6 +3,7 @@
   "extends": [
     "github>cbusillo/.github//renovate/default"
   ],
+  "ignorePaths": [],
   "customManagers": [
     {
       "description": "Keep native CI fixtures on their exact devtools channel while updating immutable digests.",
