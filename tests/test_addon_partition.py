@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
@@ -23,7 +24,7 @@ from odoo_devkit.addon_shards.history import read_timing_history, timings_from_a
 from odoo_devkit.addon_shards.inventory import Inventory, read_inventory, split_classes
 from odoo_devkit.addon_shards.resources import worker_capacity
 from odoo_devkit.addon_shards.runner import ParallelRun
-from odoo_devkit.addon_shards.suite import select_worker_suite
+from odoo_devkit.addon_shards.suite import SuiteFinder, select_worker_suite
 
 
 class AddonPartitionTests(unittest.TestCase):
@@ -34,6 +35,21 @@ class AddonPartitionTests(unittest.TestCase):
         for part, expected in (("seed", ["example"]), ("0", []), ("1", [])):
             with self.subTest(part=part), patch.dict(os.environ, ADDON_TEST_PART=part):
                 self.assertEqual(module.make_suite(["example"], "at_install"), expected)
+
+    def test_slow_browser_start_passes_and_a_dead_browser_does_not(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            Path(temporary, "common.py").write_text(
+                "CHECK_BROWSER_SLEEP = 0.1\n"
+                "CHECK_BROWSER_ITERATIONS = 100\n"
+                "def starts(seconds):\n"
+                "    return any(tick * CHECK_BROWSER_SLEEP >= seconds for tick in range(CHECK_BROWSER_ITERATIONS))\n"
+            )
+            spec = SuiteFinder.find_spec("odoo.tests.common", [temporary])
+            assert spec and spec.loader
+            common = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(common)
+        self.assertTrue(common.starts(30))
+        self.assertFalse(common.starts(float("inf")))
 
     def test_equal_counts_do_not_hide_a_browser_skip(self) -> None:
         native = "odoo.addons.example.tests.test_js"

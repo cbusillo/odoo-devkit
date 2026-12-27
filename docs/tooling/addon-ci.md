@@ -101,7 +101,8 @@ seconds; the elapsed time is also reported in the Actions job summary. A missing
 summary, zero tests, reported failures/errors, nonzero Odoo exit, or any requested
 module missing from the installed set fails the job. A native test skipped because Chromium
 never exposed its DevTools port also fails the run, with the test name and Odoo's skip
-reason. Ordinary addon validation also rejects other native skips. The serial
+reason. In ordinary addon validation Chromium gets 60 seconds to start instead of
+Odoo's 10, so a busy host doesn't fail the run. Ordinary addon validation also rejects other native skips. The serial
 heavy-runner and Devkit live-check modes keep Odoo’s outcome for other conditional skips.
 Callers upload evidence even when the run fails. Legacy callers may filter
 addon and test-input changes. Callers adopting `qualityGate.test.local` and
