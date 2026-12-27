@@ -12,6 +12,8 @@ from types import ModuleType
 from typing import cast
 from unittest import TestCase, TestSuite
 
+BROWSER_START_SECONDS = 60
+
 
 def select_worker_suite(module: ModuleType) -> None:
     original = module.make_suite
@@ -42,10 +44,19 @@ def select_worker_suite(module: ModuleType) -> None:
     module.make_suite = make_suite
 
 
+def allow_slow_browser_start(module: ModuleType) -> None:
+    """Odoo skips a test when Chrome takes over 10 seconds to start, which a busy host can exceed."""
+    module.CHECK_BROWSER_ITERATIONS = round(BROWSER_START_SECONDS / module.CHECK_BROWSER_SLEEP)
+    module.BROWSER_WAIT = BROWSER_START_SECONDS
+
+
+ADJUSTMENTS = {"odoo.tests.common": allow_slow_browser_start, "odoo.tests.loader": select_worker_suite}
+
+
 class ShardLoader(importlib.machinery.SourceFileLoader):
     def exec_module(self, module: ModuleType) -> None:
         super().exec_module(module)
-        select_worker_suite(module)
+        ADJUSTMENTS[module.__name__](module)
 
 
 class SuiteFinder:
@@ -53,7 +64,7 @@ class SuiteFinder:
     def find_spec(
         fullname: str, path: Sequence[str] | None, target: ModuleType | None = None
     ) -> importlib.machinery.ModuleSpec | None:
-        if fullname != "odoo.tests.loader":
+        if fullname not in ADJUSTMENTS:
             return None
         spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
         if not spec or not spec.origin:
