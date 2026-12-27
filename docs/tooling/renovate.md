@@ -94,9 +94,10 @@ Renovate App opens no onboarding pull request there. Forks are skipped.
 
 ## Native CI Images
 
-Devkit's live-check matrix keeps each image pinned as `series-devtools@sha256:…`.
-The repository's regex manager extracts these matrix inputs, which the built-in
-GitHub Actions manager does not track. Renovate's `exact` versioning keeps each
+Devkit's live checks keep their image pinned as `series-devtools@sha256:…` in
+`tests/live_odoo/inputs.json`. The repository's regex manager reads that file.
+Renovate's recommended preset skips `tests/`, so `renovate.json` clears
+`ignorePaths`; without that, the pin goes stale until retention deletes the image. Renovate's `exact` versioning keeps each
 tag unchanged and proposes digest updates from its existing stable devtools
 channel. CI still uses the pinned digest and runs both series' full suites and
 planted faults before the update can land.
