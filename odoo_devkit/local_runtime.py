@@ -65,7 +65,7 @@ ScalarValue = str | int | float | bool
 ScalarMap = dict[str, ScalarValue]
 DEFAULT_ARTIFACT_IMAGE_PLATFORMS = (DEFAULT_ODOO_PLATFORM,)
 ARTIFACT_SCAN_URL = (
-    "https://raw.githubusercontent.com/cbusillo/.github/bb14169d40b4465608e3ad879209dc0fea748d98/actions/scan-image/scan.sh"
+    "https://raw.githubusercontent.com/cbusillo/.github/437a7f7213996000769322c5f947aca290890e24/actions/scan-image/scan.sh"
 )
 ARTIFACT_BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
 GIT_SHA_PATTERN = re.compile(r"[0-9a-fA-F]{7,40}")
