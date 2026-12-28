@@ -24,9 +24,25 @@ def load(name: str) -> Any:
 
 plan = load("odoo_release_plan")
 inventory = load("odoo_release_inventory")
+release_version = load("odoo_release_version")
 
 
 class ReleaseMaintenanceTests(unittest.TestCase):
+    def test_each_release_changes_only_the_version_open_pages_compare(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            inputs, release = Path(directory) / "inputs.json", Path(directory) / "release.py"
+            versions = []
+            for commit in ("a" * 40, "b" * 40):
+                release.write_text("version_info = (20, 0, 0, 'final', 0, '')\nseries = '20.0'\nversion = series")
+                inputs.write_text(json.dumps({"sources": [{"input_name": "tenant", "commit": commit}]}))
+                release_version.name_release(inputs, release)
+                named: dict[str, Any] = {}
+                exec(release.read_text(), named)
+                self.assertEqual((named["series"], named["version_info"][-1]), ("20.0", ""))
+                self.assertTrue(named["version"].startswith("20.0-"))
+                versions.append(named["version"])
+        self.assertNotEqual(*versions)
+
     def test_enterprise_tenant_manifest_has_margin_below_ingestion_limit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -160,6 +160,20 @@ Artifact-specific tags and devkit commits remain in `image.tags` and
 The support lock remains compatible with the current digest-bound base image;
 consumer builds check its resolver constraints before source inventory work.
 
+## Pages left open during a release
+
+Each product image adds its release commit to Odoo's version, such as
+`20.0-8160c491f742`. When a release changes the page files, Odoo then shows its
+own "The page appears to be out of date" notice with a **Refresh** button on
+pages that are still open. Without the commit, Odoo sees the same version and
+stays silent.
+
+- A page that was offline gets the notice when it reconnects. Odoo keeps these
+  messages for 24 hours; its `bus.gc_retention_seconds` setting can keep them
+  longer.
+- A release that changes no page files shows nothing.
+- Only the version text changes. The series and `version_info` stay Odoo's own.
+
 ## Native website settings
 
 The environment-overrides workflow and web startup consume Launchplane's
