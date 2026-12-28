@@ -4,15 +4,21 @@ import importlib.machinery
 import json
 import os
 import runpy
+import shutil
+import signal
+import subprocess
 import sys
+import time
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
-from typing import cast
+from typing import Any, cast
 from unittest import TestCase, TestSuite
 
-BROWSER_START_SECONDS = 60
+BROWSER_START_SECONDS = 20
+EARLY_BROWSER_STARTS = 2
 
 
 def select_worker_suite(module: ModuleType) -> None:
@@ -44,13 +50,44 @@ def select_worker_suite(module: ModuleType) -> None:
     module.make_suite = make_suite
 
 
-def allow_slow_browser_start(module: ModuleType) -> None:
-    """Odoo skips a test when Chrome takes over 10 seconds to start, which a busy host can exceed."""
-    module.CHECK_BROWSER_ITERATIONS = round(BROWSER_START_SECONDS / module.CHECK_BROWSER_SLEEP)
-    module.BROWSER_WAIT = BROWSER_START_SECONDS
+def start_browser(command: Sequence[str], profile: Path, module: ModuleType) -> tuple[subprocess.Popen[bytes], int] | None:
+    process = subprocess.Popen(
+        command,
+        stderr=subprocess.DEVNULL,
+        preexec_fn=module._preexec,
+        start_new_session=True,
+        env={**os.environ, "TMPDIR": str(profile)},
+    )
+    port_file = profile / "DevToolsActivePort"
+    give_up_at = time.monotonic() + BROWSER_START_SECONDS
+    while time.monotonic() < give_up_at and process.poll() is None:
+        if port_file.is_file() and port_file.stat().st_size >= 5:
+            return process, int(port_file.read_text().splitlines()[0])
+        time.sleep(module.CHECK_BROWSER_SLEEP)
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+    return None
 
 
-ADJUSTMENTS = {"odoo.tests.common": allow_slow_browser_start, "odoo.tests.loader": select_worker_suite}
+def retry_frozen_browser_start(module: ModuleType) -> None:
+    """Chrome normally starts within a second but sometimes freezes. Start it again before Odoo's own try, which reports a failure."""
+    odoo_start = module.ChromeBrowser._spawn_chrome
+
+    def spawn(browser: Any, command: Sequence[str]) -> tuple[subprocess.Popen[bytes], int]:
+        profile = Path(browser.user_data_dir)
+        for attempt in range(1, EARLY_BROWSER_STARTS + 1):
+            if started := start_browser(command, profile, module):
+                return started
+            browser._logger.info("Chrome did not start on try %s. Its log:\n%s", attempt, browser.read_log().decode())
+            for leftover in profile.iterdir():
+                shutil.rmtree(leftover) if leftover.is_dir() and not leftover.is_symlink() else leftover.unlink()
+        return odoo_start(browser, command)
+
+    module.ChromeBrowser._spawn_chrome = spawn
+
+
+ADJUSTMENTS = {"odoo.tests.common": retry_frozen_browser_start, "odoo.tests.loader": select_worker_suite}
 
 
 class ShardLoader(importlib.machinery.SourceFileLoader):
