@@ -1,6 +1,6 @@
 {
   "series": "20.0",
-  "image": "ghcr.io/cbusillo/odoo-docker:20.0-devtools@sha256:d89c51abf72a4ae77feb62af175957a3fb0c0027f2b66ccc895b58937009795d",
+  "image": "ghcr.io/cbusillo/odoo-docker:20.0-devtools@sha256:b3050c2a477ef43eb344af65715c01431b26abc02ffe68d2d93d315edaa051aa",
   "shared_repository": "cbusillo/odoo-shared-addons",
   "shared_ref": "158bec70b8c216a47d6f86510dcad8c769db6d19"
 }
