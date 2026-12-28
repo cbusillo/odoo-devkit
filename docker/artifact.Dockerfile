@@ -80,6 +80,8 @@ COPY --from=base-devtools /opt/launchplane/evidence/base-devtools-inventory.json
 COPY /release-inventory-inputs.json /opt/launchplane/evidence/release-inventory-inputs.json
 RUN /venv/bin/python /volumes/scripts/odoo_release_inventory.py \
     /opt/launchplane/evidence/release-inventory-inputs.json /opt/launchplane/evidence/release-compatibility.json \
+    && /venv/bin/python /volumes/scripts/odoo_release_version.py /opt/launchplane/evidence/release-inventory-inputs.json /odoo/odoo/release.py \
+    && /venv/bin/python -m compileall -q /odoo/odoo/release.py \
     && rm /opt/launchplane/evidence/release-inventory-inputs.json
 WORKDIR /
 USER ubuntu
