@@ -42,7 +42,7 @@ DEVTOOLS_PORT_SKIP = re.compile(
 )
 LOG_RECORD = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \d+ (?P<level>[A-Z]+) \S+ \S+: ", re.MULTILINE)
 TEST_DATABASE = "addon_ci"
-DATABASE_IMAGE = "postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+DATABASE_IMAGE = "postgres:17-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57"
 OPTIONAL_ADDON_ROOTS = ("/opt/extra_addons", "/opt/enterprise")
 
 
