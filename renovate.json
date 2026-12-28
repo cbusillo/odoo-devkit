@@ -53,8 +53,9 @@
   "packageRules": [
     {
       "description": "Odoo sets the Python version. Moving to a new one is planned work across the images and products.",
-      "matchPackageNames": [
-        "python"
+      "matchDepNames": [
+        "python",
+        "**/python"
       ],
       "matchUpdateTypes": [
         "major",
