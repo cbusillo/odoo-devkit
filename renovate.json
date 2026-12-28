@@ -52,6 +52,17 @@
   ],
   "packageRules": [
     {
+      "description": "Odoo sets the Python version. Moving to a new one is planned work across the images and products.",
+      "matchPackageNames": [
+        "python"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Update only the production PostgreSQL tag digest; major and base changes require coordinated migration.",
       "matchDatasources": [
         "docker"
