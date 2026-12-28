@@ -36,20 +36,39 @@ class AddonPartitionTests(unittest.TestCase):
             with self.subTest(part=part), patch.dict(os.environ, ADDON_TEST_PART=part):
                 self.assertEqual(module.make_suite(["example"], "at_install"), expected)
 
-    def test_slow_browser_start_passes_and_a_dead_browser_does_not(self) -> None:
+    def test_frozen_browser_starts_again_and_a_dead_browser_reaches_odoo(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             Path(temporary, "common.py").write_text(
-                "CHECK_BROWSER_SLEEP = 0.1\n"
-                "CHECK_BROWSER_ITERATIONS = 100\n"
-                "def starts(seconds):\n"
-                "    return any(tick * CHECK_BROWSER_SLEEP >= seconds for tick in range(CHECK_BROWSER_ITERATIONS))\n"
+                "import unittest\n"
+                "CHECK_BROWSER_SLEEP = 0.01\n"
+                "_preexec = None\n"
+                "class ChromeBrowser:\n"
+                "    def _spawn_chrome(self, command):\n"
+                "        raise unittest.SkipTest('Failed to detect chrome devtools port')\n"
             )
             spec = SuiteFinder.find_spec("odoo.tests.common", [temporary])
-            assert spec and spec.loader
+            assert spec
+            assert spec.loader
             common = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(common)
-        self.assertTrue(common.starts(30))
-        self.assertFalse(common.starts(float("inf")))
+            profile, tries = Path(temporary, "profile"), Path(temporary, "tries")
+            browser = common.ChromeBrowser()
+            browser.user_data_dir, browser._logger, browser.read_log = str(profile), Mock(), lambda: b"frozen"
+            freeze = f"echo try >> {tries}; touch {profile}/stale; sleep 30"
+            start_second = f"[ -e {tries} ] && printf '9222\\n/x' > {profile}/DevToolsActivePort; {freeze}"
+            with patch("odoo_devkit.addon_shards.suite.BROWSER_START_SECONDS", 0.5):
+                profile.mkdir()
+                process, port = browser._spawn_chrome(["/bin/sh", "-c", start_second])
+                self.addCleanup(process.wait)
+                self.addCleanup(process.kill)
+                self.assertEqual(port, 9222)
+                self.assertEqual(tries.read_text().count("try"), 2)
+                tries.unlink()
+                (profile / "DevToolsActivePort").unlink()
+                with self.assertRaises(unittest.SkipTest):
+                    browser._spawn_chrome(["/bin/sh", "-c", freeze])
+            self.assertEqual(tries.read_text().count("try"), 2)
+            self.assertEqual(list(profile.iterdir()), [])
 
     def test_equal_counts_do_not_hide_a_browser_skip(self) -> None:
         native = "odoo.addons.example.tests.test_js"
