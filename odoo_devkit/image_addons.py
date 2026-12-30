@@ -8,10 +8,11 @@ import subprocess
 import tarfile
 import tempfile
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from .ide_cache import EXTRACT_PREFIX, IdeCache
 from .runtime_environment import sanitized_subprocess_environment
 
 GIT_CONTEXT = re.compile(r"(https://[^@?#\s]+\.git)#([0-9a-fA-F]{40})")
@@ -96,15 +97,19 @@ def export_ide_sources(
     valid: Callable[[Path], bool],
     *,
     context: Path | None = None,
+    cache: IdeCache | None = None,
     build_options: tuple[str, ...] = (),
     missing_sources: str = "BuildKit did not export the expected IDE sources",
 ) -> Path:
-    if destination.is_symlink() or (destination.exists() and not valid(destination)):
-        raise ValueError(f"Invalid IDE source export at {destination}; remove it and retry")
-    if destination.is_dir():
-        return destination
+    with cache.locked() if cache is not None else nullcontext() as folder:
+        if destination.is_symlink() or (destination.exists() and not valid(destination)):
+            raise ValueError(f"Invalid IDE source export at {destination}; remove it and retry")
+        if destination.is_dir():
+            if cache is not None:
+                cache.used(folder, destination.name)
+            return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="extract-", dir=destination.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix=EXTRACT_PREFIX, dir=destination.parent) as temporary:
         root = Path(temporary)
         output = root / "out"
         archive_path = root / "out.tar"
@@ -131,12 +136,21 @@ def export_ide_sources(
             raise ValueError(message) from error
         if not valid(output):
             raise ValueError(missing_sources)
-        try:
-            output.rename(destination)
-        except OSError:
-            if destination.is_symlink() or not valid(destination):
-                raise
+        with cache.locked() if cache is not None else nullcontext() as folder:
+            created = _publish_export(output, destination, valid)
+            if cache is not None:
+                cache.used(folder, destination.name, created=created)
     return destination
+
+
+def _publish_export(output: Path, destination: Path, valid: Callable[[Path], bool]) -> bool:
+    try:
+        output.rename(destination)
+    except OSError:
+        if destination.is_symlink() or not valid(destination):
+            raise
+        return False
+    return True
 
 
 def _has_addon(path: Path) -> bool:

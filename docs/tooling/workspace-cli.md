@@ -199,6 +199,17 @@ them as content roots, adds Devkit's local runtime scripts to Python's source
 roots and prints the resolved Odoo commit. The source export lives outside the
 virtual environment.
 
+Agent Catalog sets `XDG_CACHE_HOME` to its `prepared` directory and runs
+preparation in a fresh private project. Only preparations in that layout
+expire exports. The default cache and custom interactive caches remain
+available to saved PyCharm projects.
+
+Preparation refreshes each export it uses. Once it makes a new export, it
+removes inspector exports unused for more than 14 days and interrupted
+`extract-` directories older than a day. The first preparation starts the
+14-day grace period for existing exports and deletes nothing. Preparation
+continues if a removal fails.
+
 ### Addons from a Compose image build
 
 For a product that already builds with Compose, use the build's existing Git
