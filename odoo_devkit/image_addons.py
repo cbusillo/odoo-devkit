@@ -103,7 +103,8 @@ def export_ide_sources(
 ) -> Path:
     with cache.locked() if cache is not None else nullcontext() as folder:
         if destination.is_symlink() or (destination.exists() and not valid(destination)):
-            raise ValueError(f"Invalid IDE source export at {destination}; remove it and retry")
+            message = f"Invalid IDE source export at {destination}; remove it and retry"
+            raise ValueError(message)
         if destination.is_dir():
             if cache is not None:
                 cache.used(folder, destination.name)

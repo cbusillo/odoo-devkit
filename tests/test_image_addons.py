@@ -219,7 +219,12 @@ class InspectorCacheTest(unittest.TestCase):
         read_only.mkdir()
         (read_only / "source.py").touch()
         read_only.chmod(0o500)
-        self.addCleanup(lambda: read_only.chmod(0o700) if read_only.exists() else None)
+
+        def restore_permissions() -> None:
+            if read_only.exists():
+                read_only.chmod(0o700)
+
+        self.addCleanup(restore_permissions)
         self.age(old, EXPORT_RETENTION + DAY)
         link = self.path / self.git_name("linked")
         link.symlink_to(target, target_is_directory=True)
@@ -255,7 +260,8 @@ class InspectorCacheTest(unittest.TestCase):
         def fail_partway(_folder: int, staging: str) -> None:
             source = self.path / staging / "retired" / "source.py"
             source.unlink()
-            raise OSError("fixture removal failure")
+            message = "fixture removal failure"
+            raise OSError(message)
 
         with patch.object(ide_cache, "_remove_tree", side_effect=fail_partway) as remove:
             assert self.export(self.git_name("new"), self.cache()).is_dir()

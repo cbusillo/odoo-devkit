@@ -16,7 +16,7 @@ DAY = 24 * 60 * 60
 EXPORT_RETENTION = 14 * DAY
 EXTRACT_PREFIX = "extract-"
 EXTRACT_NAME = re.compile(rf"{EXTRACT_PREFIX}[a-z0-9_]{{8}}")
-EXPORT_NAME = re.compile(r"(?:git-[0-9a-f]{64}|docker-[0-9a-f]{40}-[0-9a-f]{64}|(?:image|python)-[0-9a-f]{64}(?:-[a-z0-9_]+){2,3})")
+EXPORT_NAME = re.compile(r"git-[0-9a-f]{64}|docker-[0-9a-f]{40}-[0-9a-f]{64}|(?:image|python)-[0-9a-f]{64}(?:-[a-z0-9_]+){2,3}")
 OPEN_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 RETENTION_START = ".retention-start"
 

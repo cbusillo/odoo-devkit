@@ -236,7 +236,7 @@ class OdooSourcesTestCase(unittest.TestCase):
             output.truncate(0)
             arguments.handler(arguments)
             docker.assert_called_once()
-            self.assertGreater(export.stat().st_mtime, 0)
+            assert export.stat().st_mtime > 0
         git.assert_called_with(self.project, "ls-remote", "--exit-code", "https://example.test/odoo.git", "refs/heads/19.0")
         result = json.loads(output.getvalue())
         self.assertEqual(result["odoo_commit"], self.commit)
