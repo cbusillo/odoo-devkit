@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import shlex
@@ -10,14 +9,11 @@ import tarfile
 import tempfile
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
-from threading import Event
 from unittest.mock import patch
 
-from odoo_devkit import ide_cache, image_addons
-from odoo_devkit.ide_cache import DAY, EXPORT_RETENTION, EXTRACT_PREFIX, IDE_CACHE_DIRECTORY, RETENTION_START, IdeCache
+from odoo_devkit import image_addons
 from odoo_devkit.image_addons import export_ide_sources
 
 
@@ -149,160 +145,65 @@ class ImageAddonExportTest(unittest.TestCase):
                 stop_fixture_child(child_pid_file)
 
 
-class InspectorCacheTest(unittest.TestCase):
+class IdeCacheTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.cache_home = self.root / "prepared"
-        self.project = self.root / "runs" / "test-run" / "project"
-        self.path = self.cache_home / IDE_CACHE_DIRECTORY
-        self.path.mkdir(parents=True)
-        self.project.mkdir(parents=True)
-        self.enterContext(patch.dict(os.environ, {"HOME": str(self.project.parent / "home")}))
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.cache = self.home / ".cache" / image_addons.IDE_CACHE_DIRECTORY
+        self.cache.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        os.environ.pop("XDG_CACHE_HOME", None)
         self.enterContext(patch.object(image_addons, "_docker", side_effect=self.build_archive))
 
     @staticmethod
     def build_archive(*arguments: str) -> None:
         output = arguments[arguments.index("--output") + 1]
         with tarfile.open(output.split(",dest=", 1)[1], "w") as archive:
+            root = tarfile.TarInfo(".")
+            root.type = tarfile.DIRTYPE
+            archive.addfile(root)
             archive.addfile(tarfile.TarInfo("source.py"))
 
-    def cache(self) -> IdeCache:
-        return IdeCache.for_project(self.project, self.cache_home, self.path)
+    def path_for(self, label: str) -> Path:
+        return self.cache / f"git-{hashlib.sha256(label.encode()).hexdigest()}"
 
-    def export(self, name: str, cache: IdeCache) -> Path:
-        return export_ide_sources(self.path / name, "FROM scratch\n", lambda path: (path / "source.py").is_file(), cache=cache)
+    def old_folder(self, path: Path, *, age: int = image_addons.EXPORT_RETENTION + image_addons.DAY) -> Path:
+        path.mkdir()
+        (path / "source.py").touch()
+        then = time.time() - age
+        os.utime(path, (then, then))
+        return path
 
     @staticmethod
-    def git_name(label: str) -> str:
-        return f"git-{hashlib.sha256(label.encode()).hexdigest()}"
+    def export(path: Path) -> Path:
+        return export_ide_sources(path, "FROM scratch\n", lambda root: (root / "source.py").is_file())
 
-    @staticmethod
-    def age(path: Path, seconds: int) -> None:
-        then = time.time() - seconds
-        os.utime(path, (then, then), follow_symlinks=False)
+    def test_configured_cache_expires_only_old_managed_folders(self) -> None:
+        stale = self.old_folder(self.path_for("stale"))
+        used = self.old_folder(self.path_for("used"))
+        foreign = self.old_folder(self.cache / "git-not-a-digest")
+        interrupted = self.old_folder(self.cache / f"{image_addons.EXTRACT_PREFIX}abcdefgh", age=2 * image_addons.DAY)
+        recent = self.old_folder(self.cache / f"{image_addons.EXTRACT_PREFIX}ijklmnop", age=image_addons.DAY // 2)
+        outside = self.old_folder(self.home / "outside")
+        link = self.path_for("linked")
+        link.symlink_to(outside, target_is_directory=True)
 
-    def fixture(self, name: str, age: int) -> Path:
-        folder = self.path / name
-        folder.mkdir()
-        (folder / "source.py").touch()
-        self.age(folder, age)
-        return folder
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.home / ".cache")}):
+            self.export(used)
+            new = self.export(self.path_for("new"))
+            self.export(self.path_for("other"))
 
-    def test_first_preparation_keeps_existing_exports_and_next_build_uses_grace_period(self) -> None:
-        old = self.fixture(self.git_name("legacy"), EXPORT_RETENTION + DAY)
-        interrupted = self.fixture(f"{EXTRACT_PREFIX}abcdefgh", 2 * DAY)
-
-        first = self.cache()
-        self.export(self.git_name("first"), first)
-        self.export(self.git_name("first-other"), first)
-        assert old.is_dir()
-        assert interrupted.is_dir()
-
-        self.export(self.git_name("next"), self.cache())
-        assert old.is_dir()
-        assert not interrupted.exists()
-
-    def test_new_export_prunes_only_stale_managed_directories(self) -> None:
-        old = self.fixture(self.git_name("retired"), EXPORT_RETENTION + DAY)
-        used = self.fixture(self.git_name("used"), EXPORT_RETENTION + DAY)
-        foreign = self.fixture(f"{self.git_name('foreign')}-extra", EXPORT_RETENTION + DAY)
-        recent_extract = self.fixture(f"{EXTRACT_PREFIX}ijklmnop", DAY // 2)
-        unrelated_extract = self.fixture(f"{EXTRACT_PREFIX}notes", 2 * DAY)
-        foreign_file = self.path / self.git_name("file")
-        foreign_file.touch()
-        target = self.root / "outside"
-        target.mkdir()
-        readable = target / "keep.txt"
-        readable.touch()
-        (old / "nested-link").symlink_to(target, target_is_directory=True)
-        read_only = old / "read-only"
-        read_only.mkdir()
-        (read_only / "source.py").touch()
-        read_only.chmod(0o500)
-
-        def restore_permissions() -> None:
-            if read_only.exists():
-                read_only.chmod(0o700)
-
-        self.addCleanup(restore_permissions)
-        self.age(old, EXPORT_RETENTION + DAY)
-        link = self.path / self.git_name("linked")
-        link.symlink_to(target, target_is_directory=True)
-
-        self.export(used.name, self.cache())
-        self.age(self.path / RETENTION_START, EXPORT_RETENTION + DAY)
-        self.export(self.git_name("new"), self.cache())
-
-        assert not old.exists()
-        assert used.is_dir()
-        assert foreign.is_dir()
-        assert recent_extract.is_dir()
-        assert unrelated_extract.is_dir()
-        assert foreign_file.is_file()
-        assert link.is_symlink()
-        assert readable.is_file()
-
-    def test_interactive_project_never_expires_copies(self) -> None:
-        stale = self.fixture(self.git_name("saved-project"), EXPORT_RETENTION + DAY)
-        self.export(self.git_name("initialize"), self.cache())
-        self.age(self.path / RETENTION_START, EXPORT_RETENTION + DAY)
-
-        interactive = IdeCache.for_project(self.root / "checkout", self.cache_home, self.path)
-        self.export(self.git_name("interactive"), interactive)
-
-        assert stale.is_dir()
-
-    def test_interrupted_removal_leaves_a_clean_cache_miss(self) -> None:
-        stale = self.fixture(self.git_name("retired"), EXPORT_RETENTION + DAY)
-        self.export(self.git_name("initialize"), self.cache())
-        self.age(self.path / RETENTION_START, EXPORT_RETENTION + DAY)
-
-        def fail_partway(_folder: int, staging: str) -> None:
-            source = self.path / staging / "retired" / "source.py"
-            source.unlink()
-            message = "fixture removal failure"
-            raise OSError(message)
-
-        with patch.object(ide_cache, "_remove_tree", side_effect=fail_partway) as remove:
-            assert self.export(self.git_name("new"), self.cache()).is_dir()
-        remove.assert_called_once()
+        assert new.is_dir()
         assert not stale.exists()
-        assert (self.export(stale.name, self.cache()) / "source.py").is_file()
+        assert not interrupted.exists()
+        assert (used / "source.py").is_file()
+        assert foreign.is_dir()
+        assert recent.is_dir()
+        assert link.is_symlink()
+        assert (outside / "source.py").is_file()
 
-    def test_concurrent_preparations_leave_exports_available_to_an_older_devkit(self) -> None:
-        current = self.fixture(self.git_name("reused"), EXPORT_RETENTION + DAY)
-        unused = self.fixture(self.git_name("unused"), EXPORT_RETENTION + DAY)
-        self.export(self.git_name("initialize"), self.cache())
-        self.age(self.path / RETENTION_START, EXPORT_RETENTION + DAY)
-        older_run = self.project.parent.with_name("older-run")
-        older_run.mkdir()
-        building = Event()
-        finish = Event()
+    def test_default_cache_keeps_old_exports(self) -> None:
+        stale = self.old_folder(self.path_for("saved-project"))
 
-        def build_when_reused(*arguments: str) -> None:
-            building.set()
-            assert finish.wait(5), "The cache hit did not complete during the other build"
-            self.build_archive(*arguments)
+        self.export(self.path_for("new"))
 
-        run = os.open(older_run, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(run, fcntl.LOCK_SH)
-            with (
-                patch.object(image_addons, "_docker", side_effect=build_when_reused),
-                ThreadPoolExecutor(max_workers=2) as workers,
-            ):
-                new = workers.submit(self.export, self.git_name("new"), self.cache())
-                try:
-                    assert building.wait(5), "The cache miss did not start building"
-                    assert (current / "source.py").is_file()
-                    reused = workers.submit(self.export, current.name, self.cache()).result(timeout=5)
-                finally:
-                    finish.set()
-                assert new.result(timeout=5).is_dir()
-            assert unused.is_dir()
-        finally:
-            os.close(run)
-
-        self.export(self.git_name("after-older-run"), self.cache())
-        assert (reused / "source.py").is_file()
-        assert not unused.exists()
+        assert (stale / "source.py").is_file()

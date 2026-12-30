@@ -13,8 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .base_python import BASE_PYTHON_CATALOG_PATH, DEFAULT_ODOO_PLATFORM, parse_base_python_catalog
-from .ide_cache import IDE_CACHE_DIRECTORY, IdeCache
-from .image_addons import GIT_CONTEXT, IMAGE_ADDONS_PATH, IMMUTABLE_IMAGE, _docker, export_ide_sources
+from .image_addons import GIT_CONTEXT, IDE_CACHE_DIRECTORY, IMAGE_ADDONS_PATH, IMMUTABLE_IMAGE, _docker, export_ide_sources
 from .manifest import RepoDefinition, WorkspaceManifest
 from .pycharm_sources import RUNTIME_SCRIPTS, _git, _outside_project, attach_build_sources, tenant_ide_project
 from .runtime_environment import sanitized_subprocess_environment
@@ -49,8 +48,7 @@ def prepare_build_ide(
     if manifest is not None and tenant_ide_project(manifest) != project:
         raise ValueError("IDE preparation requires the manifest in the exact tenant Git worktree")
     cache_home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    cache_path = _outside_project(cache_home / IDE_CACHE_DIRECTORY, project, "IDE source cache")
-    cache = IdeCache.for_project(project, cache_home, cache_path)
+    cache = _outside_project(cache_home / IDE_CACHE_DIRECTORY, project, "IDE source cache")
     runtime_scripts = None
     checkout_local_metadata = manifest is not None
     if manifest is not None:
@@ -76,7 +74,7 @@ def prepare_build_ide(
         sources.revision,
         sources.series,
         sources.addon_roots,
-        cache_path,
+        cache,
         runtime_scripts=runtime_scripts,
         path_variables_file=path_variables_file,
         checkout_local_metadata=checkout_local_metadata,
@@ -101,7 +99,7 @@ def _addon_test_image(project: Path) -> str | None:
     return image
 
 
-def _tenant_build_sources(manifest: WorkspaceManifest, cache: IdeCache) -> tuple[BuildSources, Path | None]:
+def _tenant_build_sources(manifest: WorkspaceManifest, cache: Path) -> tuple[BuildSources, Path | None]:
     compose_image = manifest.addon_image
     image = compose_image.reference if compose_image else manifest.build.base_runtime_image
     platform = (compose_image.platform if compose_image else None) or DEFAULT_ODOO_PLATFORM
@@ -134,7 +132,7 @@ def _repo_context(repo: RepoDefinition, label: str) -> str:
     return context
 
 
-def _export_git_sources(cache: IdeCache, context: str, *, source_path: str = "/", modules: tuple[str, ...] = ()) -> Path:
+def _export_git_sources(cache: Path, context: str, *, source_path: str = "/", modules: tuple[str, ...] = ()) -> Path:
     copies = (
         "".join(f"COPY --from=dependency /{module}/ /{module}/\n" for module in modules)
         if modules
@@ -148,15 +146,11 @@ def _export_git_sources(cache: IdeCache, context: str, *, source_path: str = "/"
         return root.is_dir() and any(root.iterdir())
 
     return export_ide_sources(
-        cache.path / f"git-{digest}",
-        f"FROM scratch\n{copies}",
-        has_sources,
-        cache=cache,
-        build_options=("--build-context", f"dependency={context}"),
+        cache / f"git-{digest}", f"FROM scratch\n{copies}", has_sources, build_options=("--build-context", f"dependency={context}")
     )
 
 
-def _live_check_sources(project: Path, cache: IdeCache) -> BuildSources:
+def _live_check_sources(project: Path, cache: Path) -> BuildSources:
     inputs = json.loads((project / LIVE_CHECK_INPUTS).read_text(encoding="utf-8"))
     shared = _repo_context(
         RepoDefinition(name="shared", repository=inputs["shared_repository"], ref=inputs["shared_ref"]), "shared addons"
@@ -166,7 +160,7 @@ def _live_check_sources(project: Path, cache: IdeCache) -> BuildSources:
 
 
 def _image_build_sources(
-    cache: IdeCache, image: str, series: str | None = None, *, platform: str = DEFAULT_ODOO_PLATFORM
+    cache: Path, image: str, series: str | None = None, *, platform: str = DEFAULT_ODOO_PLATFORM
 ) -> BuildSources:
     if not IMMUTABLE_IMAGE.fullmatch(image):
         raise ValueError("IDE preparation requires an immutable Odoo image")
@@ -177,22 +171,20 @@ def _image_build_sources(
     if not SOURCE_SERIES.fullmatch(image_series) or not SOURCE_REVISION.fullmatch(revision) or (series and image_series != series):
         raise ValueError(f"Image does not declare its pinned Odoo {series or 'source'} revision: {image}")
     export = export_ide_sources(
-        cache.path / f"image-{image.rsplit(':', 1)[1]}-{platform.replace('/', '-')}",
+        cache / f"image-{image.rsplit(':', 1)[1]}-{platform.replace('/', '-')}",
         f"FROM {image} AS base\nFROM scratch\nCOPY --from=base /odoo/ /core/\nCOPY --from=base {IMAGE_ADDONS_PATH}/ /addons/\n",
         _has_build_sources,
-        cache=cache,
         build_options=("--platform", platform),
     )
     return BuildSources(export / "core", revision, image_series, (export / "addons",), image, platform)
 
 
-def _prepare_image_environment(project: Path, cache: IdeCache, image: str, platform: str, *, tenant_project: bool) -> None:
+def _prepare_image_environment(project: Path, cache: Path, image: str, platform: str, *, tenant_project: bool) -> None:
     metadata = export_ide_sources(
-        cache.path / f"python-{image.rsplit(':', 1)[1]}-{platform.replace('/', '-')}",
+        cache / f"python-{image.rsplit(':', 1)[1]}-{platform.replace('/', '-')}",
         f"FROM {image} AS base\nFROM scratch\nCOPY --from=base /venv/pyvenv.cfg /pyvenv.cfg\n"
         f"COPY --from=base {BASE_PYTHON_CATALOG_PATH} /constraints.txt\n",
         lambda root: (root / "pyvenv.cfg").is_file() and (root / "constraints.txt").is_file(),
-        cache=cache,
         build_options=("--platform", platform),
     )
     constraints = metadata / "constraints.txt"
@@ -313,7 +305,7 @@ def _run_environment_command(project: Path, *command: str) -> str:
     return result.stdout.strip()
 
 
-def _docker_build_sources(project: Path, cache: IdeCache) -> BuildSources:
+def _docker_build_sources(project: Path, cache: Path) -> BuildSources:
     dockerfile = (project / "Dockerfile").read_text(encoding="utf-8")
     global_arguments = re.split(r"(?im)^FROM\s", dockerfile, maxsplit=1)[0]
     arguments = dict(re.findall(r"(?m)^ARG (ODOO_SOURCE_\w+)=(\S+)$", global_arguments))
@@ -331,10 +323,9 @@ def _docker_build_sources(project: Path, cache: IdeCache) -> BuildSources:
         if path.is_file():
             inputs.update(hashlib.sha256(path.name.encode() + b"\0" + path.read_bytes()).digest())
     export = export_ide_sources(
-        cache.path / f"docker-{revision}-{inputs.hexdigest()}",
+        cache / f"docker-{revision}-{inputs.hexdigest()}",
         dockerfile + "\n" + DOCKER_ODOO_EXPORT,
         _has_build_sources,
-        cache=cache,
         context=project,
         build_options=("--target", "ide-sources", "--build-arg", f"ODOO_SOURCE_REV={revision}"),
     )
