@@ -156,17 +156,19 @@ class IdeCacheTest(unittest.TestCase):
 
     @staticmethod
     def build_archive(*arguments: str) -> None:
-        output = arguments[arguments.index("--output") + 1]
-        with tarfile.open(output.split(",dest=", 1)[1], "w") as archive:
-            root = tarfile.TarInfo(".")
-            root.type = tarfile.DIRTYPE
+        output = Path(arguments[arguments.index("--output") + 1].split(",dest=", 1)[1])
+        with tarfile.open(output, "w") as archive:
+            root = archive.gettarinfo(str(output.parent), arcname=".")
+            assert root is not None
+            root.mtime = 0
             archive.addfile(root)
             archive.addfile(tarfile.TarInfo("source.py"))
 
     def path_for(self, label: str) -> Path:
         return self.cache / f"git-{hashlib.sha256(label.encode()).hexdigest()}"
 
-    def old_folder(self, path: Path, *, age: int = image_addons.EXPORT_RETENTION + image_addons.DAY) -> Path:
+    @staticmethod
+    def old_folder(path: Path, *, age: int = image_addons.EXPORT_RETENTION + image_addons.DAY) -> Path:
         path.mkdir()
         (path / "source.py").touch()
         then = time.time() - age
@@ -182,7 +184,8 @@ class IdeCacheTest(unittest.TestCase):
         used = self.old_folder(self.path_for("used"))
         foreign = self.old_folder(self.cache / "git-not-a-digest")
         interrupted = self.old_folder(self.cache / f"{image_addons.EXTRACT_PREFIX}abcdefgh", age=2 * image_addons.DAY)
-        recent = self.old_folder(self.cache / f"{image_addons.EXTRACT_PREFIX}ijklmnop", age=image_addons.DAY // 2)
+        recent_export = self.old_folder(self.path_for("recent"), age=2 * image_addons.DAY)
+        recent_extract = self.old_folder(self.cache / f"{image_addons.EXTRACT_PREFIX}ijklmnop", age=image_addons.DAY // 2)
         outside = self.old_folder(self.home / "outside")
         link = self.path_for("linked")
         link.symlink_to(outside, target_is_directory=True)
@@ -197,9 +200,21 @@ class IdeCacheTest(unittest.TestCase):
         assert not interrupted.exists()
         assert (used / "source.py").is_file()
         assert foreign.is_dir()
-        assert recent.is_dir()
+        assert recent_export.is_dir()
+        assert recent_extract.is_dir()
         assert link.is_symlink()
         assert (outside / "source.py").is_file()
+
+    def test_configured_cache_location_can_be_a_symlink(self) -> None:
+        stale = self.old_folder(self.path_for("stale"))
+        moved = self.cache.rename(self.home / "relocated")
+        self.cache.symlink_to(moved, target_is_directory=True)
+
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.home / ".cache")}):
+            self.export(self.path_for("new").resolve())
+
+        assert self.cache.is_symlink()
+        assert not stale.exists()
 
     def test_default_cache_keeps_old_exports(self) -> None:
         stale = self.old_folder(self.path_for("saved-project"))

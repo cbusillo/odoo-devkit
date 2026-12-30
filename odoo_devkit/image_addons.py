@@ -109,7 +109,7 @@ def export_ide_sources(
     missing_sources: str = "BuildKit did not export the expected IDE sources",
 ) -> Path:
     cache_home = os.environ.get("XDG_CACHE_HOME")
-    expire_cache = bool(cache_home and destination.parent == Path(cache_home).expanduser().resolve() / IDE_CACHE_DIRECTORY)
+    expire_cache = bool(cache_home and destination.parent == (Path(cache_home) / IDE_CACHE_DIRECTORY).expanduser().resolve())
     if expire_cache and destination.is_dir(follow_symlinks=False):
         with suppress(OSError):
             os.utime(destination, follow_symlinks=False)
@@ -172,8 +172,10 @@ def _prune_exports(cache: Path) -> None:
             status = entry.lstat()
             if stat.S_ISDIR(status.st_mode) and now - status.st_mtime > retention:
                 staging = Path(tempfile.mkdtemp(prefix=EXTRACT_PREFIX, dir=cache))
-                entry.rename(staging / entry.name)
-                shutil.rmtree(staging)
+                try:
+                    entry.rename(staging / entry.name)
+                finally:
+                    shutil.rmtree(staging)
 
 
 def _has_addon(path: Path) -> bool:
