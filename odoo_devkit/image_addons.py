@@ -108,6 +108,8 @@ def export_ide_sources(
             if cache is not None:
                 cache.used(folder, destination.name)
             return destination
+    if cache is not None:
+        cache.prune_before_build()
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=EXTRACT_PREFIX, dir=destination.parent) as temporary:
         root = Path(temporary)
@@ -137,20 +139,14 @@ def export_ide_sources(
         if not valid(output):
             raise ValueError(missing_sources)
         with cache.locked() if cache is not None else nullcontext() as folder:
-            created = _publish_export(output, destination, valid)
+            try:
+                output.rename(destination)
+            except OSError:
+                if destination.is_symlink() or not valid(destination):
+                    raise
             if cache is not None:
-                cache.used(folder, destination.name, created=created)
+                cache.used(folder, destination.name)
     return destination
-
-
-def _publish_export(output: Path, destination: Path, valid: Callable[[Path], bool]) -> bool:
-    try:
-        output.rename(destination)
-    except OSError:
-        if destination.is_symlink() or not valid(destination):
-            raise
-        return False
-    return True
 
 
 def _has_addon(path: Path) -> bool:

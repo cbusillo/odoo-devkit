@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -20,10 +21,19 @@ OPEN_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 RETENTION_START = ".retention-start"
 
 
+@contextmanager
+def _open_directory(path: Path | str, *, parent: int | None = None) -> Iterator[int]:
+    folder = os.open(path, OPEN_DIRECTORY, dir_fd=parent)
+    try:
+        yield folder
+    finally:
+        os.close(folder)
+
+
 class IdeCache:
-    def __init__(self, path: Path, *, inspector: bool) -> None:
+    def __init__(self, path: Path, run: Path | None) -> None:
         self.path = path
-        self.inspector = inspector
+        self.run = run
         self.started_retention = False
 
     @classmethod
@@ -34,59 +44,88 @@ class IdeCache:
             and Path.home() == project.parent / "home"
             and path == cache_home / IDE_CACHE_DIRECTORY
         )
-        return cls(path, inspector=inspector)
+        return cls(path, project.parent if inspector else None)
 
     @contextmanager
     def locked(self) -> Iterator[int | None]:
-        if not self.inspector:
+        if self.run is None:
             yield None
             return
         self.path.mkdir(parents=True, exist_ok=True)
-        folder = os.open(self.path, OPEN_DIRECTORY)
-        try:
+        with _open_directory(self.path) as folder:
             fcntl.flock(folder, fcntl.LOCK_EX)
             with suppress(FileExistsError):
                 marker = os.open(RETENTION_START, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=0o600, dir_fd=folder)
                 os.close(marker)
                 self.started_retention = True
             yield folder
-        finally:
-            os.close(folder)
 
-    def used(self, folder: int | None, name: str, *, created: bool = False) -> None:
-        if folder is None:
+    @staticmethod
+    def used(folder: int | None, name: str) -> None:
+        if folder is not None:
+            with _open_directory(name, parent=folder) as export:
+                os.utime(export)
+
+    def prune_before_build(self) -> None:
+        if self.run is None or self.started_retention:
             return
-        export = os.open(name, OPEN_DIRECTORY, dir_fd=folder)
-        try:
-            os.utime(export)
-        finally:
-            os.close(export)
-        if created and not self.started_retention:
+        retired: list[str] = []
+        with _open_directory(self.path) as folder:
             with suppress(OSError):
-                _prune(folder)
+                self._retire_expired(folder, self.run, retired)
+            for name in retired:
+                with suppress(OSError):
+                    _remove_tree(folder, name)
+
+    def _retire_expired(self, folder: int, run: Path, retired: list[str]) -> None:
+        with _open_directory(run.parent.parent) as inspector, _open_directory("runs", parent=inspector) as runs:
+            fcntl.flock(inspector, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _another_inspection_is_running(runs, run.name):
+                return
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            try:
+                start = os.stat(RETENTION_START, dir_fd=folder, follow_symlinks=False)
+                if not stat.S_ISREG(start.st_mode):
+                    return
+                now = time.time()
+                for name in os.listdir(folder):
+                    with suppress(OSError):
+                        if _expired(folder, name, now, start.st_mtime):
+                            retired.append(self._move_to_extract(folder, name))
+            finally:
+                fcntl.flock(folder, fcntl.LOCK_UN)
+
+    def _move_to_extract(self, folder: int, name: str) -> str:
+        staging = Path(tempfile.mkdtemp(prefix=EXTRACT_PREFIX, dir=self.path)).name
+        with _open_directory(staging, parent=folder) as target:
+            os.rename(name, "retired", src_dir_fd=folder, dst_dir_fd=target)
+        return staging
 
 
-def _prune(folder: int) -> None:
-    start = os.stat(RETENTION_START, dir_fd=folder, follow_symlinks=False)
-    if not stat.S_ISREG(start.st_mode):
-        return
-    now = time.time()
-    for name in os.listdir(folder):
-        with suppress(OSError):
-            _prune_entry(folder, name, now, start.st_mtime)
+def _another_inspection_is_running(runs: int, own_run: str) -> bool:
+    for name in os.listdir(runs):
+        if name == own_run:
+            continue
+        try:
+            with _open_directory(name, parent=runs) as run:
+                fcntl.flock(run, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except BlockingIOError:
+            return True
+    return False
 
 
-def _prune_entry(folder: int, name: str, now: float, started: float) -> None:
+def _expired(folder: int, name: str, now: float, started: float) -> bool:
     exported = EXPORT_NAME.fullmatch(name) is not None
     if not exported and not EXTRACT_NAME.fullmatch(name):
-        return
+        return False
     status = os.stat(name, dir_fd=folder, follow_symlinks=False)
     if not stat.S_ISDIR(status.st_mode):
-        return
+        return False
     modified = max(status.st_mtime, started) if exported else status.st_mtime
     retention = EXPORT_RETENTION if exported else DAY
-    if now - modified > retention:
-        _remove_tree(folder, name)
+    return now - modified > retention
 
 
 def _remove_tree(folder: int, name: str) -> None:

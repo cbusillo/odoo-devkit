@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import shlex
@@ -155,6 +156,7 @@ class InspectorCacheTest(unittest.TestCase):
         self.project = self.root / "runs" / "test-run" / "project"
         self.path = self.cache_home / IDE_CACHE_DIRECTORY
         self.path.mkdir(parents=True)
+        self.project.mkdir(parents=True)
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.project.parent / "home")}))
         self.enterContext(patch.object(image_addons, "_docker", side_effect=self.build_archive))
 
@@ -245,20 +247,29 @@ class InspectorCacheTest(unittest.TestCase):
 
         assert stale.is_dir()
 
-    def test_failed_removal_does_not_fail_preparation(self) -> None:
+    def test_interrupted_removal_leaves_a_clean_cache_miss(self) -> None:
         stale = self.fixture(self.git_name("retired"), EXPORT_RETENTION + DAY)
         self.export(self.git_name("initialize"), self.cache())
         self.age(self.path / RETENTION_START, EXPORT_RETENTION + DAY)
 
-        with patch.object(ide_cache, "_remove_tree", side_effect=OSError("fixture removal failure")) as remove:
-            assert self.export(self.git_name("new"), self.cache()).is_dir()
-        assert any(call.args[1] == stale.name for call in remove.call_args_list)
-        assert stale.is_dir()
+        def fail_partway(_folder: int, staging: str) -> None:
+            source = self.path / staging / "retired" / "source.py"
+            source.unlink()
+            raise OSError("fixture removal failure")
 
-    def test_concurrent_build_keeps_an_export_reused_by_another_preparation(self) -> None:
+        with patch.object(ide_cache, "_remove_tree", side_effect=fail_partway) as remove:
+            assert self.export(self.git_name("new"), self.cache()).is_dir()
+        remove.assert_called_once()
+        assert not stale.exists()
+        assert (self.export(stale.name, self.cache()) / "source.py").is_file()
+
+    def test_concurrent_preparations_leave_exports_available_to_an_older_devkit(self) -> None:
         current = self.fixture(self.git_name("reused"), EXPORT_RETENTION + DAY)
+        unused = self.fixture(self.git_name("unused"), EXPORT_RETENTION + DAY)
         self.export(self.git_name("initialize"), self.cache())
         self.age(self.path / RETENTION_START, EXPORT_RETENTION + DAY)
+        older_run = self.project.parent.with_name("older-run")
+        older_run.mkdir()
         building = Event()
         finish = Event()
 
@@ -267,15 +278,25 @@ class InspectorCacheTest(unittest.TestCase):
             assert finish.wait(5), "The cache hit did not complete during the other build"
             self.build_archive(*arguments)
 
-        with (
-            patch.object(image_addons, "_docker", side_effect=build_when_reused),
-            ThreadPoolExecutor(max_workers=2) as workers,
-        ):
-            new = workers.submit(self.export, self.git_name("new"), self.cache())
-            try:
-                assert building.wait(5), "The cache miss did not start building"
-                reused = workers.submit(self.export, current.name, self.cache()).result(timeout=5)
-            finally:
-                finish.set()
-            assert new.result(timeout=5).is_dir()
+        run = os.open(older_run, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(run, fcntl.LOCK_SH)
+            with (
+                patch.object(image_addons, "_docker", side_effect=build_when_reused),
+                ThreadPoolExecutor(max_workers=2) as workers,
+            ):
+                new = workers.submit(self.export, self.git_name("new"), self.cache())
+                try:
+                    assert building.wait(5), "The cache miss did not start building"
+                    assert (current / "source.py").is_file()
+                    reused = workers.submit(self.export, current.name, self.cache()).result(timeout=5)
+                finally:
+                    finish.set()
+                assert new.result(timeout=5).is_dir()
+            assert unused.is_dir()
+        finally:
+            os.close(run)
+
+        self.export(self.git_name("after-older-run"), self.cache())
         assert (reused / "source.py").is_file()
+        assert not unused.exists()

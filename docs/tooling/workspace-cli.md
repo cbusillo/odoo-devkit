@@ -204,11 +204,13 @@ preparation in a fresh private project. Only preparations in that layout
 expire exports. The default cache and custom interactive caches remain
 available to saved PyCharm projects.
 
-Preparation refreshes each export it uses. Once it makes a new export, it
-removes inspector exports unused for more than 14 days and interrupted
+Preparation refreshes each export it uses. Before building a missing export,
+it removes inspector exports unused for more than 14 days and interrupted
 `extract-` directories older than a day. The first preparation starts the
-14-day grace period for existing exports and deletes nothing. Preparation
-continues if a removal fails.
+14-day grace period for existing exports and deletes nothing. Cleanup waits
+for another cache miss if a concurrent inspection might use an older Devkit.
+An interrupted removal leaves a staging directory that later cleanup can
+retry.
 
 ### Addons from a Compose image build
 

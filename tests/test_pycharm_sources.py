@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tarfile
@@ -202,6 +203,9 @@ class OdooSourcesTestCase(unittest.TestCase):
 
     def test_docker_preparation_without_manifest_uses_the_build_revision(self) -> None:
         self.manifest_path.unlink()
+        run = self.root / "runs" / "inspection"
+        run.mkdir(parents=True)
+        self.project = self.project.rename(run / "project")
         scripts = self.project / "docker/scripts"
         scripts.mkdir(parents=True)
         dockerfile = self.project / "Dockerfile"
@@ -216,14 +220,23 @@ class OdooSourcesTestCase(unittest.TestCase):
             self.write_ide_archive(build_arguments, addon_manifest, include_core=True)
 
         arguments = build_parser().parse_args(["workspace", "prepare-ide"])
+        resolved_revision = f"{self.commit}\trefs/heads/19.0"
         with (
             contextlib.chdir(self.project),
-            mock.patch.object(build_ide, "_git", side_effect=[str(self.project), f"{self.commit}\trefs/heads/19.0"]) as git,
-            mock.patch("odoo_devkit.image_addons._docker", side_effect=build),
-            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
+            mock.patch.object(build_ide, "_git", side_effect=[str(self.project), resolved_revision] * 2) as git,
+            mock.patch("odoo_devkit.image_addons._docker", side_effect=build) as docker,
+            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "prepared"), "HOME": str(run / "home")}),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             arguments.handler(arguments)
+            result = json.loads(output.getvalue())
+            export = Path(result["odoo_source_path"]).parent
+            os.utime(export, (0, 0))
+            output.seek(0)
+            output.truncate(0)
+            arguments.handler(arguments)
+            docker.assert_called_once()
+            self.assertGreater(export.stat().st_mtime, 0)
         git.assert_called_with(self.project, "ls-remote", "--exit-code", "https://example.test/odoo.git", "refs/heads/19.0")
         result = json.loads(output.getvalue())
         self.assertEqual(result["odoo_commit"], self.commit)
