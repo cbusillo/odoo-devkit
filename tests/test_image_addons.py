@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import shlex
 import signal
@@ -142,3 +143,81 @@ class ImageAddonExportTest(unittest.TestCase):
                 assert not destination.exists()
             finally:
                 stop_fixture_child(child_pid_file)
+
+
+class IdeCacheTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.cache = self.home / ".cache" / image_addons.IDE_CACHE_DIRECTORY
+        self.cache.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
+        os.environ.pop("XDG_CACHE_HOME", None)
+        self.enterContext(patch.object(image_addons, "_docker", side_effect=self.build_archive))
+
+    @staticmethod
+    def build_archive(*arguments: str) -> None:
+        output = Path(arguments[arguments.index("--output") + 1].split(",dest=", 1)[1])
+        with tarfile.open(output, "w") as archive:
+            root = archive.gettarinfo(str(output.parent), arcname=".")
+            root.mtime = 0
+            archive.addfile(root)
+            archive.addfile(tarfile.TarInfo("source.py"))
+
+    def path_for(self, label: str) -> Path:
+        return self.cache / f"git-{hashlib.sha256(label.encode()).hexdigest()}"
+
+    @staticmethod
+    def old_folder(path: Path, *, age: int = image_addons.EXPORT_RETENTION + image_addons.DAY) -> Path:
+        path.mkdir()
+        (path / "source.py").touch()
+        then = time.time() - age
+        os.utime(path, (then, then))
+        return path
+
+    @staticmethod
+    def export(path: Path) -> Path:
+        return export_ide_sources(path, "FROM scratch\n", lambda root: (root / "source.py").is_file())
+
+    def test_configured_cache_expires_only_old_managed_folders(self) -> None:
+        stale = self.old_folder(self.path_for("stale"))
+        used = self.old_folder(self.path_for("used"))
+        foreign = self.old_folder(self.cache / "git-not-a-digest")
+        interrupted = self.old_folder(self.cache / f"{image_addons.EXTRACT_PREFIX}abcdefgh", age=2 * image_addons.DAY)
+        recent_export = self.old_folder(self.path_for("recent"), age=2 * image_addons.DAY)
+        recent_extract = self.old_folder(self.cache / f"{image_addons.EXTRACT_PREFIX}ijklmnop", age=image_addons.DAY // 2)
+        outside = self.old_folder(self.home / "outside")
+        link = self.path_for("linked")
+        link.symlink_to(outside, target_is_directory=True)
+
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.home / ".cache")}):
+            self.export(used)
+            new = self.export(self.path_for("new"))
+            self.export(self.path_for("other"))
+
+        assert new.is_dir()
+        assert not stale.exists()
+        assert not interrupted.exists()
+        assert (used / "source.py").is_file()
+        assert foreign.is_dir()
+        assert recent_export.is_dir()
+        assert recent_extract.is_dir()
+        assert link.is_symlink()
+        assert (outside / "source.py").is_file()
+
+    def test_configured_cache_location_can_be_a_symlink(self) -> None:
+        stale = self.old_folder(self.path_for("stale"))
+        moved = self.cache.rename(self.home / "relocated")
+        self.cache.symlink_to(moved, target_is_directory=True)
+
+        with patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.home / ".cache")}):
+            self.export(self.path_for("new").resolve())
+
+        assert self.cache.is_symlink()
+        assert not stale.exists()
+
+    def test_default_cache_keeps_old_exports(self) -> None:
+        stale = self.old_folder(self.path_for("saved-project"))
+
+        self.export(self.path_for("new"))
+
+        assert (stale / "source.py").is_file()

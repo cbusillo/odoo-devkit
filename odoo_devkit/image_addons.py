@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -18,6 +21,12 @@ GIT_CONTEXT = re.compile(r"(https://[^@?#\s]+\.git)#([0-9a-fA-F]{40})")
 IMMUTABLE_IMAGE = re.compile(r"[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}")
 IMAGE_ADDONS_DIRECTORY = Path("sources/image-addons")
 IMAGE_ADDONS_PATH = "/opt/launchplane/addons"
+IDE_CACHE_DIRECTORY = Path("odoo-devkit/ide")
+EXTRACT_PREFIX = "extract-"
+EXTRACT_NAME = re.compile(rf"{EXTRACT_PREFIX}[a-z0-9_]{{8}}")
+EXPORT_NAME = re.compile(r"git-[0-9a-f]{64}|docker-[0-9a-f]{40}-[0-9a-f]{64}|(?:image|python)-[0-9a-f]{64}(?:-[a-z0-9_]+){2,3}")
+DAY = 24 * 60 * 60
+EXPORT_RETENTION = 14 * DAY
 
 
 @dataclass(frozen=True)
@@ -99,12 +108,21 @@ def export_ide_sources(
     build_options: tuple[str, ...] = (),
     missing_sources: str = "BuildKit did not export the expected IDE sources",
 ) -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    expire_cache = bool(cache_home and destination.parent == (Path(cache_home) / IDE_CACHE_DIRECTORY).expanduser().resolve())
+    if expire_cache and destination.is_dir(follow_symlinks=False):
+        with suppress(OSError):
+            os.utime(destination, follow_symlinks=False)
     if destination.is_symlink() or (destination.exists() and not valid(destination)):
-        raise ValueError(f"Invalid IDE source export at {destination}; remove it and retry")
+        message = f"Invalid IDE source export at {destination}; remove it and retry"
+        raise ValueError(message)
     if destination.is_dir():
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="extract-", dir=destination.parent) as temporary:
+    if expire_cache:
+        with suppress(OSError):
+            _prune_exports(destination.parent)
+    with tempfile.TemporaryDirectory(prefix=EXTRACT_PREFIX, dir=destination.parent) as temporary:
         root = Path(temporary)
         output = root / "out"
         archive_path = root / "out.tar"
@@ -131,12 +149,33 @@ def export_ide_sources(
             raise ValueError(message) from error
         if not valid(output):
             raise ValueError(missing_sources)
+        if expire_cache:
+            os.utime(output, follow_symlinks=False)
         try:
             output.rename(destination)
         except OSError:
             if destination.is_symlink() or not valid(destination):
                 raise
     return destination
+
+
+def _prune_exports(cache: Path) -> None:
+    now = time.time()
+    for entry in list(cache.iterdir()):
+        if EXPORT_NAME.fullmatch(entry.name):
+            retention = EXPORT_RETENTION
+        elif EXTRACT_NAME.fullmatch(entry.name):
+            retention = DAY
+        else:
+            continue
+        with suppress(OSError):
+            status = entry.lstat()
+            if stat.S_ISDIR(status.st_mode) and now - status.st_mtime > retention:
+                staging = Path(tempfile.mkdtemp(prefix=EXTRACT_PREFIX, dir=cache))
+                try:
+                    entry.rename(staging / entry.name)
+                finally:
+                    shutil.rmtree(staging)
 
 
 def _has_addon(path: Path) -> bool:

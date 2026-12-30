@@ -199,6 +199,17 @@ them as content roots, adds Devkit's local runtime scripts to Python's source
 roots and prints the resolved Odoo commit. The source export lives outside the
 virtual environment.
 
+Cache expiry runs only when `XDG_CACHE_HOME` is set. Agent Catalog sets it for
+inspections, and interactive PyCharm preparations that set it also use expiry.
+With the variable unset, prepared PyCharm projects keep their dependency
+copies in the default cache.
+
+Preparation refreshes each export it reuses. Before building a missing export,
+it removes exports whose directory time is more than 14 days old and
+interrupted extraction directories more than a day old. This applies on the
+first run. If a saved project loses a copy from a cache with expiry, run
+`prepare-ide` again to rebuild the copy.
+
 ### Addons from a Compose image build
 
 For a product that already builds with Compose, use the build's existing Git

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .base_python import BASE_PYTHON_CATALOG_PATH, DEFAULT_ODOO_PLATFORM, parse_base_python_catalog
-from .image_addons import GIT_CONTEXT, IMAGE_ADDONS_PATH, IMMUTABLE_IMAGE, _docker, export_ide_sources
+from .image_addons import GIT_CONTEXT, IDE_CACHE_DIRECTORY, IMAGE_ADDONS_PATH, IMMUTABLE_IMAGE, _docker, export_ide_sources
 from .manifest import RepoDefinition, WorkspaceManifest
 from .pycharm_sources import RUNTIME_SCRIPTS, _git, _outside_project, attach_build_sources, tenant_ide_project
 from .runtime_environment import sanitized_subprocess_environment
@@ -48,7 +48,7 @@ def prepare_build_ide(
     if manifest is not None and tenant_ide_project(manifest) != project:
         raise ValueError("IDE preparation requires the manifest in the exact tenant Git worktree")
     cache_home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    cache = _outside_project(cache_home / "odoo-devkit" / "ide", project, "IDE source cache")
+    cache = _outside_project(cache_home / IDE_CACHE_DIRECTORY, project, "IDE source cache")
     runtime_scripts = None
     checkout_local_metadata = manifest is not None
     if manifest is not None:
