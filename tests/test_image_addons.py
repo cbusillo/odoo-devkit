@@ -159,7 +159,6 @@ class IdeCacheTest(unittest.TestCase):
         output = Path(arguments[arguments.index("--output") + 1].split(",dest=", 1)[1])
         with tarfile.open(output, "w") as archive:
             root = archive.gettarinfo(str(output.parent), arcname=".")
-            assert root is not None
             root.mtime = 0
             archive.addfile(root)
             archive.addfile(tarfile.TarInfo("source.py"))
