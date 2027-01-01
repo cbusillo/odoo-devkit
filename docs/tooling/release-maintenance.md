@@ -162,8 +162,8 @@ consumer builds check its resolver constraints before source inventory work.
 
 ## Pages left open during a release
 
-Each product image adds its release commit to Odoo's version, such as
-`20.0-8160c491f742`. When a release changes the page files, Odoo then shows its
+The [base image](https://github.com/cbusillo/odoo-docker#release-commit-in-odoos-version)
+adds the release commit to Odoo's version at start, such as `20.0-8160c491f742`. When a release changes the page files, Odoo then shows its
 own "The page appears to be out of date" notice with a **Refresh** button on
 pages that are still open. Without the commit, Odoo sees the same version and
 stays silent.
