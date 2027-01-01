@@ -322,6 +322,22 @@ attached_paths = ["sources/devkit"]
             with self.assertRaisesRegex(ValueError, "valid container image digest"):
                 local_runtime.resolve_buildx_metadata_image_digest(metadata_file)
 
+    def test_published_tag_not_readable_yet_is_read_again(self) -> None:
+        reference = "ghcr.io/example/tenant:sha"
+        not_found = subprocess.CompletedProcess([], 1, "", f"ERROR: {reference}: not found")
+        found = subprocess.CompletedProcess([], 0, f"Digest: {self.artifact_image_digest}\n", "")
+        with mock.patch("subprocess.run", side_effect=[not_found, found]), mock.patch("time.sleep"):
+            local_runtime.require_published_tag_digest(reference, self.artifact_image_digest)
+
+    def test_published_tag_fails_at_once_on_another_digest_or_error(self) -> None:
+        other_digest = subprocess.CompletedProcess([], 0, f"Digest: sha256:{'9' * 64}\n", "")
+        refused = subprocess.CompletedProcess([], 1, "", "ERROR: denied")
+        for result, message in ((other_digest, "does not match"), (refused, "denied")):
+            with mock.patch("subprocess.run", side_effect=[result]) as inspect, mock.patch("time.sleep"):
+                with self.assertRaisesRegex(local_runtime.RuntimeCommandError, message):
+                    local_runtime.require_published_tag_digest("ghcr.io/example/tenant:sha", self.artifact_image_digest)
+            self.assertEqual(inspect.call_count, 1)
+
     def test_copy_required_path_materializes_only_committed_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             temp_root = Path(temporary_directory)

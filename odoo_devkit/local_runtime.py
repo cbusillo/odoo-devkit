@@ -276,6 +276,7 @@ REQUIRED_UPSTREAM_ENV_KEYS = (
 )
 
 GHCR_HOST = "ghcr.io"
+PUBLISHED_TAG_RETRY_DELAYS_SECONDS = (2, 4, 8, 16)
 PLACEHOLDER_REGISTRY_HOST = "registry.invalid"
 DEFAULT_ODOO_BASE_RUNTIME_IMAGE = "registry.invalid/private-enterprise-runtime:19.0-runtime"
 DEFAULT_ODOO_BASE_DEVTOOLS_IMAGE = "registry.invalid/private-enterprise-devtools:19.0-devtools"
@@ -1004,8 +1005,7 @@ def publish_runtime_artifact(
             artifact_image_reference,
         ],
     )
-    if resolve_image_digest(artifact_tag_reference) != artifact_image_digest:
-        raise RuntimeCommandError("Published tag does not match the scanned image digest.")
+    require_published_tag_digest(artifact_tag_reference, artifact_image_digest)
 
     normalized_output_file = None if output_file is None else output_file.expanduser().resolve()
     if normalized_output_file is not None:
@@ -3358,6 +3358,20 @@ def ensure_registry_login(*, registry_host: str, username: str, token: str, purp
         details = clean_optional_value(login_result.stderr) or clean_optional_value(login_result.stdout)
         raise RuntimeCommandError(f"Docker login to {registry_host} failed." + (f"\nDocker reported: {details}" if details else ""))
     _REGISTRY_LOGINS_DONE.add(login_key)
+
+
+def require_published_tag_digest(tag_reference: str, expected_digest: str) -> None:
+    for delay_seconds in (*PUBLISHED_TAG_RETRY_DELAYS_SECONDS, None):
+        try:
+            published_digest = resolve_image_digest(tag_reference)
+        except RuntimeCommandError as error:
+            if delay_seconds is None or not str(error).rstrip().endswith(": not found"):
+                raise
+            time.sleep(delay_seconds)
+            continue
+        if published_digest != expected_digest:
+            raise RuntimeCommandError("Published tag does not match the scanned image digest.")
+        return
 
 
 def resolve_image_digest(image_reference: str) -> str:
