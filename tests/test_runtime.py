@@ -332,7 +332,8 @@ attached_paths = ["sources/devkit"]
     def test_published_tag_fails_at_once_on_another_digest_or_error(self) -> None:
         other_digest = subprocess.CompletedProcess([], 0, f"Digest: sha256:{'9' * 64}\n", "")
         refused = subprocess.CompletedProcess([], 1, "", "ERROR: denied")
-        for result, message in ((other_digest, "does not match"), (refused, "denied")):
+        unrelated = subprocess.CompletedProcess([], 1, "", "docker-buildx: not found")
+        for result, message in ((other_digest, "does not match"), (refused, "denied"), (unrelated, "docker-buildx")):
             with mock.patch("subprocess.run", side_effect=[result]) as inspect, mock.patch("time.sleep"):
                 with self.assertRaisesRegex(local_runtime.RuntimeCommandError, message):
                     local_runtime.require_published_tag_digest("ghcr.io/example/tenant:sha", self.artifact_image_digest)

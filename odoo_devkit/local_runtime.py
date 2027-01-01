@@ -3365,7 +3365,7 @@ def require_published_tag_digest(tag_reference: str, expected_digest: str) -> No
         try:
             published_digest = resolve_image_digest(tag_reference)
         except RuntimeCommandError as error:
-            if delay_seconds is None or not str(error).rstrip().endswith(": not found"):
+            if delay_seconds is None or not str(error).rstrip().endswith(f"{tag_reference}: not found"):
                 raise
             time.sleep(delay_seconds)
             continue
