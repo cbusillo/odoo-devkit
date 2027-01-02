@@ -1079,7 +1079,6 @@ class OdooDataWorkflowRunner:
                 self._block_outgoing_mail(cursor)
             else:
                 cursor.execute("UPDATE ir_mail_server SET active = false, smtp_user = NULL, smtp_pass = NULL")
-        # noinspection PyUnresolvedReferences  # call_odoo_sql exists on this class; PyCharm false positive.
         call_odoo_sql = self.call_odoo_sql
         for sql_call in sql_calls:
             _logger.debug(f"Executing SQL call: {sql_call}")
