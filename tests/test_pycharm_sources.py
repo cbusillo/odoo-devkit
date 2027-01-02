@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import contextlib
+import http.server
 import io
 import json
+import os
+import platform
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree
@@ -30,6 +36,12 @@ def required_element(root: ElementTree.ElementTree | ElementTree.Element, path: 
     element = root.find(path)
     assert element is not None, path
     return element
+
+
+class ForbiddenIndex(http.server.BaseHTTPRequestHandler):
+    # noinspection PyPep8Naming
+    def do_GET(self) -> None:
+        self.send_error(403)
 
 
 class OdooSourcesTestCase(unittest.TestCase):
@@ -320,67 +332,6 @@ class OdooSourcesTestCase(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Refusing to write.*tracked"):
                 arguments.handler(arguments)
 
-    def test_tenant_preparation_adds_only_missing_packages_to_the_synced_environment(self) -> None:
-        image = f"ghcr.io/example/runtime@sha256:{'a' * 64}"
-        sources = build_ide.BuildSources(self.source, self.commit, "19.0", (self.source / "addons",), image)
-        metadata = self.root / "image-python"
-        metadata.mkdir()
-        interpreter = self.project / ".venv/bin/python"
-        interpreter.parent.mkdir(parents=True)
-        interpreter.touch()
-        venv_config = self.project / ".venv/pyvenv.cfg"
-        venv_config.write_text("version_info = 3.13.2\n")
-        installed = {"Requests": "2.33.0", "markupsafe": "3.0.3", "psycopg2": "2.9.13"}
-        image_pins = dict.fromkeys(set(build_ide.IDE_PYTHON_PACKAGES) - {"psycopg2-binary"}, "1.0") | {
-            "markupsafe": "2.0",
-            "psycopg2": "2.9.10",
-        }
-        installs: list[str] = []
-        (metadata / "pyvenv.cfg").write_text("version_info = 3.14.1\n")
-        (metadata / "constraints.txt").write_text("".join(f"{name}=={version}\n" for name, version in image_pins.items()))
-
-        def run_environment(project: Path, *command: str) -> str:
-            assert project == self.project
-            assert command[command.index("--python") + 1] == str(interpreter)
-            if command[:3] == ("uv", "pip", "list"):
-                return json.dumps([{"name": name, "version": version} for name, version in installed.items()])
-            if command[:3] == ("uv", "pip", "compile"):
-                constraints = Path(command[command.index("--constraint") + 1]).read_text().splitlines()
-                assert set(constraints) == {f"{name.lower()}=={version}" for name, version in installed.items()}
-                resolution = Path(command[command.index("--output-file") + 1])
-                assert set(resolution.read_text().splitlines()) == (
-                    {f"{name}=={version}" for name, version in image_pins.items()} | {"psycopg2-binary==2.9.10"}
-                )
-                missing = Path(command[-1]).read_text().splitlines()
-                assert set(missing) == set(build_ide.IDE_PYTHON_PACKAGES) - {"requests", "psycopg2-binary"}
-                resolution.write_text("".join(f"{name}=={image_pins[name]}\n" for name in missing))
-                return ""
-            assert command[:3] == ("uv", "pip", "install")
-            resolution = Path(command[command.index("--requirement") + 1]).read_text()
-            installs.append(resolution)
-            for line in resolution.splitlines():
-                name, _, version = line.partition("==")
-                installed[name] = version
-            return ""
-
-        manifest = load_workspace_manifest(self.manifest_path)
-        with (
-            mock.patch.dict("os.environ", {"XDG_CACHE_HOME": str(self.root / "cache")}),
-            mock.patch.object(build_ide, "_tenant_build_sources", return_value=(sources, None)),
-            mock.patch.object(build_ide, "export_ide_sources", return_value=metadata),
-            mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment) as run,
-            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
-        ):
-            build_ide.prepare_build_ide(self.project, manifest)
-            assert "Keeping installed requests==2.33.0" in diagnostics.getvalue()
-            assert venv_config.read_text() == "version_info = 3.13.2\n"
-            assert not build_ide.prepare_build_ide(self.project, manifest)["changed"]
-            assert len(installs) == 1
-            (self.project / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
-            run.reset_mock()
-            build_ide.prepare_build_ide(self.project, manifest)
-            run.assert_not_called()
-
     def test_shared_addons_preparation_reads_the_addon_test_image(self) -> None:
         self.manifest_path.unlink()
         (self.project / "pyproject.toml").unlink()
@@ -409,11 +360,7 @@ class OdooSourcesTestCase(unittest.TestCase):
                 interpreter = Path(command[-1]) / "bin/python"
                 interpreter.parent.mkdir(parents=True)
                 interpreter.touch()
-                return ""
-            if command[:3] == ("uv", "pip", "install"):
-                self.assertTrue(Path(command[command.index("--constraint") + 1]).is_file())
-                self.assertEqual(Path(command[command.index("--python") + 1]), self.project / ".venv/bin/python")
-                (self.project / ".venv" / "resolved").touch()
+                (Path(command[-1]) / "pyvenv.cfg").touch()
                 return ""
             self.assertEqual(Path(command[0]), self.project / ".venv/bin/python")
             return "3.14.1"
@@ -437,6 +384,7 @@ class OdooSourcesTestCase(unittest.TestCase):
             mock.patch.object(build_ide, "_docker", return_value=image_metadata),
             mock.patch.object(build_ide, "export_ide_sources", side_effect=export),
             mock.patch.object(build_ide, "_run_environment_command", side_effect=run_environment) as run,
+            mock.patch.object(build_ide, "_install_image_packages") as install,
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             arguments.handler(arguments)
@@ -454,7 +402,7 @@ class OdooSourcesTestCase(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(marker.read_text(), "keep existing environment")
         self.assertTrue((self.project / ".venv/bin/python").is_file())
-        self.assertTrue((self.project / ".venv/resolved").is_file())
+        self.assertEqual(install.call_count, 2)
         self.assertFalse((self.project / INSPECTION_PROFILE).exists())
 
     def test_live_check_preparation_refuses_missing_image_source_revision(self) -> None:
@@ -957,3 +905,95 @@ class OdooSourcesTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImagePackageTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        self.root = Path(temporary_directory.name).resolve()
+        self.project = self.root / "project"
+        self.wheels = self.root / "wheels"
+        self.metadata = self.root / "image-python"
+        for path in (self.project, self.wheels, self.metadata):
+            path.mkdir()
+        (self.metadata / "pyvenv.cfg").write_text(f"version_info = {platform.python_version()}\n")
+        environment = mock.patch.dict(
+            os.environ,
+            {"UV_CACHE_DIR": str(self.root / "uv-cache"), "UV_FIND_LINKS": str(self.wheels), "UV_NO_INDEX": "1"},
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def make_wheel(self, name: str, version: str) -> None:
+        module = name.replace("-", "_")
+        metadata = f"{module}-{version}.dist-info"
+        with zipfile.ZipFile(self.wheels / f"{module}-{version}-py3-none-any.whl", "w") as wheel:
+            wheel.writestr(f"{module}.py", "")
+            wheel.writestr(f"{metadata}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+            wheel.writestr(f"{metadata}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            wheel.writestr(f"{metadata}/RECORD", "")
+
+    def make_source_distribution(self, name: str, version: str) -> None:
+        with tarfile.open(self.wheels / f"{name}-{version}.tar.gz", "w:gz"):
+            pass
+
+    def prepare(self, *pins: str, tenant_project: bool = False) -> str:
+        (self.metadata / "constraints.txt").write_text("".join(f"{pin}\n" for pin in pins))
+        image = f"ghcr.io/example/runtime@sha256:{'a' * 64}"
+        with (
+            mock.patch.object(build_ide, "export_ide_sources", return_value=self.metadata),
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
+            build_ide._prepare_image_environment(
+                self.project, self.root / "cache", image, "linux/amd64", tenant_project=tenant_project
+            )
+        return diagnostics.getvalue()
+
+    def installed(self) -> dict[str, str]:
+        interpreter = str(self.project / ".venv/bin/python")
+        listing = subprocess.run(
+            ["uv", "pip", "list", "--python", interpreter, "--format", "json"], check=True, capture_output=True, text=True
+        )
+        return {package["name"]: package["version"] for package in json.loads(listing.stdout)}
+
+    def test_image_packages_are_installed_from_wheels_and_the_rest_are_named(self) -> None:
+        for name, version in (("plain", "1.0"), ("older", "2.0"), ("psycopg2-binary", "1.0")):
+            self.make_wheel(name, version)
+        for name in ("older", "source-only", "psycopg2"):
+            self.make_source_distribution(name, "1.0")
+        pins = ("older==1.0", "plain==1.0", "psycopg2==1.0", "source-only==1.0")
+        for _ in range(2):
+            diagnostics = self.prepare(*pins)
+            self.assertEqual(self.installed(), {"older": "2.0", "plain": "1.0", "psycopg2-binary": "1.0"})
+            self.assertEqual(len(diagnostics.splitlines()), 1)
+            self.assertIn("source-only", diagnostics)
+            self.assertNotIn("plain", diagnostics)
+
+    def test_tenant_environment_keeps_its_versions_and_gains_the_missing_packages(self) -> None:
+        for name, version in (("locked", "1.0"), ("locked", "2.0"), ("missing", "1.0"), ("psycopg2", "2.0")):
+            self.make_wheel(name, version)
+        self.make_wheel("psycopg2-binary", "1.0")
+        environment = self.project / ".venv"
+        subprocess.run(["uv", "venv", "--python", sys.executable, str(environment)], check=True, capture_output=True)
+        subprocess.run(
+            ["uv", "pip", "install", "--python", str(environment / "bin/python"), "locked==2.0", "psycopg2==2.0"],
+            check=True,
+            capture_output=True,
+        )
+        diagnostics = self.prepare("locked==1.0", "missing==1.0", "psycopg2==1.0", tenant_project=True)
+        self.assertEqual(self.installed(), {"locked": "2.0", "missing": "1.0", "psycopg2": "2.0"})
+        self.assertIn("locked==2.0", diagnostics)
+
+    def test_unreachable_package_index_stops_preparation_instead_of_skipping_everything(self) -> None:
+        # noinspection PyTypeChecker
+        server = http.server.HTTPServer(("127.0.0.1", 0), ForbiddenIndex)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        forbidden = {"UV_NO_INDEX": "0", "UV_INDEX_URL": f"http://127.0.0.1:{server.server_port}/simple"}
+        unreachable = {"UV_NO_INDEX": "0", "UV_INDEX_URL": "http://127.0.0.1:9/simple", "UV_HTTP_RETRIES": "0"}
+        for away in (unreachable, forbidden, {"UV_NO_INDEX": "0", "UV_OFFLINE": "1"}):
+            with self.subTest(away=away), mock.patch.dict(os.environ, away):
+                with self.assertRaisesRegex(ValueError, "Cannot prepare Python environment"):
+                    self.prepare("plain==1.0")
