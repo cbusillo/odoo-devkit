@@ -22,6 +22,7 @@ LIVE_CHECK_INPUTS = Path("tests/live_odoo/inputs.json")
 QUALITY_METADATA = Path(".github/github.json")
 SOURCE_REVISION = re.compile(r"[0-9a-f]{40}")
 SOURCE_SERIES = re.compile(r"[0-9]+\.[0-9]+")
+UNREADABLE_INDEX = re.compile(r"hint: An index|network was disabled")
 PSYCOPG_BINARY = "psycopg2-binary"
 DOCKER_ODOO_EXPORT = """
 FROM scratch AS ide-sources
@@ -207,11 +208,11 @@ def _ensure_image_python(project: Path, environment: Path, metadata: Path, image
     version = re.search(r"(?m)^version_info = ([0-9]+\.[0-9]+\.[0-9]+)$", config)
     if version is None:
         raise ValueError(f"Image does not declare a Python version: {image}")
-    if not environment.exists():
+    interpreter = environment / "bin/python"
+    if not interpreter.exists() or not (environment / "pyvenv.cfg").is_file():
         _run_environment_command(
             project, "uv", "venv", "--allow-existing", "--no-project", "--no-config", "--python", version[1], str(environment)
         )
-    interpreter = environment / "bin/python"
     actual = _run_environment_command(project, str(interpreter), "-I", "-c", "import platform; print(platform.python_version())")
     if actual != version[1]:
         raise ValueError(
@@ -246,7 +247,7 @@ def _installable_requirement(project: Path, options: tuple[str, ...], name: str,
         result = _environment_process(project, "uv", "pip", "install", "--dry-run", *options, requirement)
         if not result.returncode:
             return requirement
-        if result.returncode != 1 or "network was disabled" in result.stderr:
+        if result.returncode != 1 or UNREADABLE_INDEX.search(result.stderr):
             raise _environment_error(result)
     return None
 

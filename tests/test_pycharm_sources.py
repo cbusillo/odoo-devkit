@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -34,6 +36,12 @@ def required_element(root: ElementTree.ElementTree | ElementTree.Element, path: 
     element = root.find(path)
     assert element is not None, path
     return element
+
+
+class ForbiddenIndex(http.server.BaseHTTPRequestHandler):
+    # noinspection PyPep8Naming
+    def do_GET(self) -> None:
+        self.send_error(403)
 
 
 class OdooSourcesTestCase(unittest.TestCase):
@@ -352,6 +360,7 @@ class OdooSourcesTestCase(unittest.TestCase):
                 interpreter = Path(command[-1]) / "bin/python"
                 interpreter.parent.mkdir(parents=True)
                 interpreter.touch()
+                (Path(command[-1]) / "pyvenv.cfg").touch()
                 return ""
             self.assertEqual(Path(command[0]), self.project / ".venv/bin/python")
             return "3.14.1"
@@ -977,8 +986,14 @@ class ImagePackageTestCase(unittest.TestCase):
         self.assertIn("locked==2.0", diagnostics)
 
     def test_unreachable_package_index_stops_preparation_instead_of_skipping_everything(self) -> None:
+        # noinspection PyTypeChecker
+        server = http.server.HTTPServer(("127.0.0.1", 0), ForbiddenIndex)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        forbidden = {"UV_NO_INDEX": "0", "UV_INDEX_URL": f"http://127.0.0.1:{server.server_port}/simple"}
         unreachable = {"UV_NO_INDEX": "0", "UV_INDEX_URL": "http://127.0.0.1:9/simple", "UV_HTTP_RETRIES": "0"}
-        for away in (unreachable, {"UV_NO_INDEX": "0", "UV_OFFLINE": "1"}):
+        for away in (unreachable, forbidden, {"UV_NO_INDEX": "0", "UV_OFFLINE": "1"}):
             with self.subTest(away=away), mock.patch.dict(os.environ, away):
                 with self.assertRaisesRegex(ValueError, "Cannot prepare Python environment"):
                     self.prepare("plain==1.0")
