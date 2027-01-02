@@ -1,0 +1,28 @@
+name: Code inspection
+
+on:
+  pull_request:
+    paths:
+      - '**.py'
+      - '**.xml'
+      - '**.js'
+      - '**/pyproject.toml'
+      - .github/workflows/inspect.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inspect-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cbusillo/agent-catalog/.github/actions/inspect@c0fb8db9813d5cf3aa44ce53d4b47c93afd8facb
