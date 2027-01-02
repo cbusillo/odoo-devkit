@@ -111,11 +111,21 @@ temporary directory with Python's data filter before publishing it to the IDE
 cache. Devkit stops a Docker export's process group on timeout or Ctrl-C. Docker
 failures and timeouts report the reason after any recent BuildKit progress.
 
+Preparation installs the Python packages named in the image's own catalog, at
+the image's versions. `psycopg2` is installed as `psycopg2-binary`. It installs
+ready-made wheels only and never builds from source. Where an image version has
+no wheel for this machine and Python, it takes another version that has one.
+Packages with none are skipped and named on one stderr line, so their imports
+stay unresolved. uv answers this for each package, so there is no second list to
+maintain. Dependencies are not resolved separately: the image catalog already
+names them. If the package index cannot be reached, preparation stops with uv's
+message.
+
 For a tenant with a Python project, run its `uv sync` before preparation and
-after changing the image pin. Preparation adds missing Odoo inspection packages
-to the existing `.venv` using the tenant's interpreter. It prefers image
-versions where compatible, preserves installed tenant versions, and reports
-differences on stderr. The tenant lock file stays unchanged.
+after changing the image pin. Preparation adds the missing image packages to the
+existing `.venv` using the tenant's interpreter, keeps installed tenant
+versions, and reports differences on stderr. The tenant lock file stays
+unchanged.
 
 Build preparation uses the external IDE cache and writes untracked project
 metadata in the inspected checkout, including on hosts with no IDE ignore rules. It keeps tracked files and the Git index
@@ -183,10 +193,10 @@ the checkout itself for its addon roots. For image-backed checkouts without
 a `pyproject.toml`, preparation also creates `.venv` using the exact Python
 version in the pinned image’s virtual environment. Existing environments must
 match that version; move an old environment aside and rerun preparation after
-an image Python upgrade. The environment contains only libraries needed for
-inspection of Shared Addons, constrained by the image catalog where the
-distribution names match, not the full Linux Odoo runtime. Repositories with
-a `pyproject.toml` continue to manage their environments through uv sync.
+an image Python upgrade. The environment holds the image's catalog packages as
+described under [`workspace prepare-ide`](#workspace-prepare-ide), not the full
+Linux Odoo runtime. Repositories with a `pyproject.toml` continue to manage
+their environments through uv sync.
 Devkit uses the immutable image and shared-addons revision from
 `tests/live_odoo/inputs.json`, which also feeds the live checks. Docker uses
 its Dockerfile's Odoo source arguments and exports its existing Odoo source
